@@ -27,7 +27,14 @@ accept any of the three forms as input.
                     during the migration period (deletes/queries try all of them)
 """
 from pathlib import Path
-import json, os
+import json, os, re, subprocess
+
+
+def _is_mnt_drive(s: str) -> bool:
+    """True for '/mnt/<letter>' and '/mnt/<letter>/...' (a Windows drive as WSL
+    sees it) -- but not '/mnt/wsl', '/mnt/wslg' and friends."""
+    return (s.startswith("/mnt/") and len(s) >= 6 and s[5].isalpha()
+            and (len(s) == 6 or s[6] == "/"))
 
 
 def to_key(p) -> str:
@@ -35,7 +42,7 @@ def to_key(p) -> str:
        /mnt/e/Music Library/x.mp3 -> e:/music library/x.mp3
        E:\\Music Library\\x.mp3    -> e:/music library/x.mp3  (idempotent)"""
     s = str(p).replace("\\", "/")
-    if s.startswith("/mnt/") and len(s) > 6:
+    if _is_mnt_drive(s):
         parts = s.split("/", 3)
         s = parts[2] + ":/" + (parts[3] if len(parts) > 3 else "")
     return s.lower()
@@ -59,11 +66,93 @@ def to_win(p) -> str:
     """Windows form for Rekordbox / M3U. Case PRESERVED.
        /mnt/e/x -> E:\\x ;  e:/x -> E:\\x ;  E:\\x -> unchanged"""
     s = str(p).replace("\\", "/")
-    if s.startswith("/mnt/") and len(s) > 6:
-        s = s[5].upper() + ":" + s[6:]
+    if _is_mnt_drive(s):
+        s = s[5].upper() + ":" + (s[6:] or "/")       # bare '/mnt/d' -> 'D:\'
     elif len(s) > 1 and s[1] == ":":
         s = s[0].upper() + s[1:]
     return s.replace("/", "\\")
+
+
+# ── Windows user folders, as seen from WSL ───────────────────────────────────
+# The server runs as the WSL user (e.g. 'bart', $HOME=/home/bart), which has
+# nothing to do with the Windows user ('bart_', C:\Users\bart_). Anything that
+# should point at the person's Windows folders therefore has to ask Windows;
+# Path.home() / $USER would be wrong (and invisible from Explorer).
+_WIN_FOLDERS = None
+_WIN_PATH_RE = re.compile(r"^[A-Za-z]:\\|^\\\\")     # 'C:\...' or a UNC path
+
+
+def is_wsl() -> bool:
+    try:
+        return "microsoft" in Path("/proc/version").read_text().lower()
+    except OSError:
+        return False
+
+
+def _run_win(args, timeout=8) -> str:
+    """Run a Windows executable from WSL; stdout as text ('' on any failure)."""
+    try:
+        r = subprocess.run(args, capture_output=True, timeout=timeout, cwd="/mnt/c")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if r.returncode != 0:
+        return ""
+    return r.stdout.decode("utf-8", errors="replace").replace("\ufeff", "")
+
+
+def windows_known_folders() -> dict:
+    """{'music','documents','desktop','downloads','profile'} -> Windows paths
+    ('C:\\Users\\<name>\\Music', ...). Missing keys = couldn't be determined.
+    Honours redirected folders (OneDrive "Music" etc.). Cached for the process."""
+    global _WIN_FOLDERS
+    if _WIN_FOLDERS is not None:
+        return _WIN_FOLDERS
+    out = {}
+    if is_wsl():
+        script = ("$e = New-Object System.Text.UTF8Encoding $false; [Console]::OutputEncoding = $e; "
+                  "'music=' + [Environment]::GetFolderPath('MyMusic'); "
+                  "'documents=' + [Environment]::GetFolderPath('MyDocuments'); "
+                  "'desktop=' + [Environment]::GetFolderPath('Desktop'); "
+                  "'profile=' + [Environment]::GetFolderPath('UserProfile')")
+        text = _run_win(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script])
+        for line in text.splitlines():
+            key, _, val = line.partition("=")
+            val = val.strip()
+            if key in ("music", "documents", "desktop", "profile") and _WIN_PATH_RE.match(val):
+                out[key] = val
+        if "profile" not in out:
+            # PowerShell unavailable: ask cmd.exe, then fall back to the only profile on disk.
+            val = (_run_win(["cmd.exe", "/c", "echo %USERPROFILE%"]).strip().splitlines() or [""])[-1].strip()
+            if _WIN_PATH_RE.match(val):
+                out["profile"] = val
+            else:
+                try:
+                    skip = {"public", "default", "default user", "all users"}
+                    users = [d.name for d in Path("/mnt/c/Users").iterdir()
+                             if d.is_dir() and d.name.lower() not in skip and not d.name.startswith(".")]
+                    if len(users) == 1:
+                        out["profile"] = "C:\\Users\\" + users[0]
+                except OSError:
+                    pass
+        prof = out.get("profile")
+        if prof:
+            out.setdefault("music", prof + "\\Music")
+            out.setdefault("documents", prof + "\\Documents")
+            out.setdefault("desktop", prof + "\\Desktop")
+            out["downloads"] = prof + "\\Downloads"
+    else:
+        home = Path.home()
+        out = {"music": str(home / "Music"), "documents": str(home / "Documents"),
+               "desktop": str(home / "Desktop"), "downloads": str(home / "Downloads"),
+               "profile": str(home)}
+    _WIN_FOLDERS = out
+    return out
+
+
+def windows_music_dir() -> str:
+    """The person's Windows Music folder, e.g. 'C:\\Users\\<name>\\Music' ('' if unknown).
+    Default for the library folder prompt."""
+    return windows_known_folders().get("music", "")
 
 
 def db_variants(p) -> list:
@@ -90,6 +179,44 @@ def atomic_write_json(path, obj) -> None:
     tmp = p.parent / (p.name + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=2, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, p)
+
+
+def db_relink_track(conn, old_path, new_path) -> str:
+    """Point a track's music.db rows (tracks + track_metadata) from `old_path` to
+    `new_path` -- e.g. after an .mp3 was replaced by a .flac of the same song, so
+    the embeddings/BPM/key already computed stay attached to the file.
+
+    Returns 'absent' (no row for old_path), 'same', 'merged' (new_path already
+    has its own row: the stale old row is deleted) or 'moved'. The caller owns
+    the transaction (commit)."""
+    old, new = to_posix(old_path), to_posix(new_path)
+    if old == new:
+        return "same"
+    if not conn.execute("SELECT 1 FROM tracks WHERE path=?", (old,)).fetchone():
+        return "absent"
+    conn.execute("PRAGMA defer_foreign_keys = ON")
+    if conn.execute("SELECT 1 FROM tracks WHERE path=?", (new,)).fetchone():
+        conn.execute("DELETE FROM track_metadata WHERE track_path=?", (old,))
+        conn.execute("DELETE FROM tracks WHERE path=?", (old,))
+        return "merged"
+    p = Path(new)
+    size_mb = (p.stat().st_size / (1024 * 1024)) if p.exists() else None   # DB stores size in MB
+    conn.execute("UPDATE tracks SET path=?, filename=?, extension=?, size=COALESCE(?, size) WHERE path=?",
+                 (new, p.name, p.suffix.lower(), size_mb, old))
+    conn.execute("UPDATE track_metadata SET track_path=? WHERE track_path=?", (new, old))
+    return "moved"
+
+
+def atomic_write_text(path, text: str) -> None:
+    """Same crash-safety as atomic_write_json, for plain text files."""
+    p = to_path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.parent / (p.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, p)

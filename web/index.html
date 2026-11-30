@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>STACKS — Library Console</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap');
 
@@ -43,7 +44,7 @@ a{color:inherit;} button{font-family:inherit;cursor:pointer;} input,select{font-
 .app{height:100vh;display:flex;flex-direction:column;}
 .topbar{height:54px;flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:0 20px;border-bottom:1px solid var(--line);background:var(--bg-panel);}
 .brand{display:flex;align-items:center;gap:9px;margin-right:6px;}
-.brand-mark{width:20px;height:20px;flex:0 0 auto;}
+.brand-mark{width:26px;height:26px;flex:0 0 auto;}
 .brand-text{font-weight:700;font-size:15px;letter-spacing:.06em;}
 .brand-sub{font-size:11px;color:var(--text-faint);letter-spacing:.03em;}
 
@@ -178,7 +179,8 @@ svg.map-svg{width:100%;height:100%;display:block;cursor:crosshair;}
 .map-tooltip{position:absolute;pointer-events:none;background:var(--bg-raised);border:1px solid var(--line);border-radius:var(--radius);
   padding:8px 10px;font-size:11.5px;line-height:1.5;z-index:20;box-shadow:0 8px 24px rgba(0,0,0,.5);max-width:220px;display:none;}
 .map-tooltip .t-title{font-weight:600;font-size:12.5px;margin-bottom:2px;}
-.legend{width:178px;flex:0 0 auto;}
+.legend{width:224px;flex:0 0 auto;}
+.legend-name{line-height:1.3;}
 .legend-item{display:flex;align-items:center;gap:8px;padding:5px 2px;font-size:12px;cursor:pointer;color:var(--text-dim);}
 .legend-item:hover{color:var(--text-primary);}
 .legend-item input{accent-color:var(--accent-signal);}
@@ -188,6 +190,9 @@ svg.map-svg{width:100%;height:100%;display:block;cursor:crosshair;}
 .selection-bar.show{display:flex;}
 .sel-circle{fill:rgba(184,255,61,.07);stroke:var(--accent-signal);stroke-width:1;stroke-dasharray:4 3;}
 .map-reset{position:absolute;top:12px;right:12px;z-index:25;}
+canvas.map-3d{width:100%;height:100%;display:block;cursor:grab;touch-action:none;}
+canvas.map-3d.dragging{cursor:grabbing;}
+.map-3d-hint{position:absolute;left:12px;bottom:10px;font-size:10.5px;color:var(--text-faint);pointer-events:none;z-index:5;}
 
 /* ===== DETAIL PANEL ===== */
 .detail-panel{position:fixed;top:54px;right:0;bottom:60px;width:380px;background:var(--bg-panel);border-left:1px solid var(--line);
@@ -280,13 +285,18 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
 .sb-item{display:flex;align-items:center;gap:8px;background:var(--bg-raised);border:1px solid var(--line);border-radius:var(--radius);
   padding:7px 9px;margin-bottom:6px;cursor:grab;}
 .sb-item.drag-over{border-color:var(--accent-signal);}
+.sb-item.playing{border-color:var(--accent-purple);background:var(--accent-purple-dim);}
+.sb-item.playing .ix{color:var(--accent-purple);}
+.sb-play-set{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;text-transform:none;letter-spacing:0;}
+.sb-play-set svg{width:9px;height:9px;}
+.sb-play-set.playing{color:var(--accent-purple);border-color:var(--accent-purple);}
 .sb-item .ix{font-family:var(--font-mono);font-size:10px;color:var(--text-faint);width:16px;flex:0 0 auto;}
 .sb-item .tt-main{flex:1;min-width:0;}
 .sb-item .tt-title{font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .sb-item .tt-meta{font-size:10.5px;color:var(--text-faint);}
 .sb-remove{background:none;border:none;color:var(--text-faint);font-size:13px;padding:2px 4px;}
 .sb-remove:hover{color:var(--accent-warn);}
-.sb-stats{display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:11px;color:var(--text-dim);
+.sb-stats{display:flex;justify-content:space-between;align-items:center;font-family:var(--font-mono);font-size:11px;color:var(--text-dim);
   margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line-soft);}
 .sb-empty{font-size:12px;color:var(--text-faint);text-align:center;padding:30px 10px;border:1px dashed var(--line);border-radius:var(--radius);}
 .sb-suggest-row{display:flex;align-items:center;gap:8px;padding:5px 0;}
@@ -332,7 +342,7 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
   .detail-panel{width:100%;} .pb-note,.pb-track .tt-meta{display:none;}
 }
 .setup-overlay{position:fixed;inset:0;z-index:999;background:rgba(0,0,0,0.65);display:flex;align-items:center;justify-content:center;padding:24px;}
-.setup-card{width:100%;max-width:480px;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius-lg);padding:28px 32px;max-height:90vh;overflow-y:auto;}
+.setup-card{width:100%;max-width:540px;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius-lg);padding:28px 32px;max-height:90vh;overflow-y:auto;}
 .setup-card h1{font-size:18px;margin:0 0 4px;}
 .setup-card .setup-sub{color:var(--text-dim);font-size:12.5px;margin:0 0 20px;}
 .setup-step-label{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--text-faint);margin:18px 0 8px;}
@@ -348,6 +358,16 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
 .setup-actions{margin-top:18px;display:flex;justify-content:flex-end;}
 .setup-field-row{display:flex;gap:8px;align-items:flex-end;}
 .setup-field-row .setup-field{flex:1;margin-bottom:0;}
+.setup-input-row{display:flex;gap:8px;align-items:stretch;}
+.setup-input-row input{flex:1;min-width:0;}
+.setup-field .setup-hint a{color:inherit;text-decoration:underline;}
+.setup-field .setup-hint b{color:var(--text-dim);font-weight:600;}
+.setup-error{display:none;font-size:11.5px;color:var(--accent-warn);margin-top:4px;line-height:1.4;}
+.setup-field.has-error input[type=text],.setup-field.has-error input[type=password]{border-color:var(--accent-warn);}
+.setup-field.has-error .setup-error{display:block;}
+.setup-required,.setup-optional{font-size:10px;letter-spacing:0;text-transform:none;margin-left:6px;padding:1px 6px;border-radius:8px;}
+.setup-required{color:var(--accent-warn);border:1px solid rgba(255,107,74,.35);}
+.setup-optional{color:var(--text-faint);border:1px solid var(--line);}
 .browse-current{font-size:12px;color:var(--text-dim);margin-bottom:10px;word-break:break-all;font-family:var(--font-mono);}
 .browse-list{max-height:320px;overflow-y:auto;border:1px solid var(--line);border-radius:var(--radius);margin-bottom:14px;}
 .browse-row{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid var(--line-soft);}
@@ -360,50 +380,59 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
 </head>
 <body>
 <div id="setup-wizard" class="setup-overlay" style="display:none;">
-  <form id="setup-form" class="setup-card">
-    <h1>Set up your library</h1>
-    <p class="setup-sub">One-time setup, stored locally on this machine (config.json + secrets.json). Nothing here is sent anywhere else.</p>
+  <form id="setup-form" class="setup-card" novalidate>
+    <h1>Set up STACKS</h1>
+    <p class="setup-sub">One-time setup. Everything is stored on this PC (config.json + secrets.json); your logins are only used to talk to Spotify and Soulseek.</p>
     <div id="setup-problems" class="setup-problems" style="display:none;"></div>
 
-    <div class="setup-step-label">Library</div>
-    <div class="setup-field-row">
-      <div class="setup-field">
-        <label for="sw-library-root">Library root directory</label>
-        <input type="text" id="sw-library-root" placeholder="E:/Music Library">
+    <div class="setup-step-label">1 · Music library folder</div>
+    <div class="setup-field" data-field="library_root">
+      <label for="sw-library-root">Where should STACKS keep your music?</label>
+      <div class="setup-input-row">
+        <input type="text" id="sw-library-root" placeholder="C:\Users\&lt;name&gt;\Music" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn" data-browse-dir="sw-library-root">Browse…</button>
       </div>
-      <button type="button" class="btn" data-browse-dir="sw-library-root">Browse…</button>
+      <div class="setup-hint">Everything STACKS manages lives in this folder: downloaded tracks (in an <b>audio</b> subfolder), the library database, playlists and logs. Choose a folder with plenty of free space, not C:\Program Files.</div>
+      <div class="setup-hint" id="sw-library-preview"></div>
+      <div class="setup-error" id="sw-err-library_root"></div>
     </div>
 
-    <div class="setup-step-label">Rekordbox</div>
+    <div class="setup-step-label">2 · Spotify &amp; Soulseek accounts <span class="setup-required">required to download</span></div>
+    <div class="setup-field" data-field="spotify_client_id">
+      <label for="sw-sp-id">Spotify client ID</label>
+      <input type="text" id="sw-sp-id" autocomplete="off" spellcheck="false">
+      <div class="setup-hint">Create a free app at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> and add <b id="sw-redirect-uri">http://127.0.0.1:8888/callback</b> as its Redirect URI. The client ID and secret are on the app's Settings page.</div>
+      <div class="setup-error" id="sw-err-spotify_client_id"></div>
+    </div>
+    <div class="setup-field" data-field="spotify_client_secret">
+      <label for="sw-sp-secret">Spotify client secret</label>
+      <input type="password" id="sw-sp-secret" autocomplete="off">
+      <div class="setup-error" id="sw-err-spotify_client_secret"></div>
+    </div>
+    <div class="setup-field" data-field="slskd_username">
+      <label for="sw-slskd-user">Soulseek username</label>
+      <input type="text" id="sw-slskd-user" autocomplete="off" spellcheck="false">
+      <div class="setup-hint">Soulseek has no sign-up page: pick any username and password and the account is created the first time STACKS logs in. Choose a fairly unusual username, since common ones are already taken.</div>
+      <div class="setup-error" id="sw-err-slskd_username"></div>
+    </div>
+    <div class="setup-field" data-field="slskd_password">
+      <label for="sw-slskd-pass">Soulseek password</label>
+      <input type="password" id="sw-slskd-pass" autocomplete="off">
+      <div class="setup-error" id="sw-err-slskd_password"></div>
+    </div>
+
+    <div class="setup-step-label">3 · Rekordbox <span class="setup-optional">optional</span></div>
     <div class="setup-checkbox-row">
       <input type="checkbox" id="sw-rb-enabled">
-      <label for="sw-rb-enabled">Use Rekordbox tag sync</label>
+      <label for="sw-rb-enabled">Sync tags and playlists with Rekordbox</label>
     </div>
-    <div class="setup-field-row" id="sw-rb-master-row">
-      <div class="setup-field">
-        <label for="sw-rb-master">Rekordbox master.db path</label>
-        <input type="text" id="sw-rb-master" placeholder="C:/Users/<name>/AppData/Roaming/Pioneer/rekordbox/master.db">
+    <div class="setup-field" id="sw-rb-master-row" data-field="rekordbox_master_db">
+      <label for="sw-rb-master">Rekordbox database file (master.db)</label>
+      <div class="setup-input-row">
+        <input type="text" id="sw-rb-master" placeholder="C:\Users\&lt;name&gt;\AppData\Roaming\Pioneer\rekordbox\master.db" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn" data-browse-file="sw-rb-master">Browse…</button>
       </div>
-      <button type="button" class="btn" data-browse-file="sw-rb-master">Browse…</button>
-    </div>
-
-    <div class="setup-step-label">Credentials (optional — skip and revisit later)</div>
-    <div class="setup-field">
-      <label for="sw-sp-id">Spotify client ID</label>
-      <input type="text" id="sw-sp-id" placeholder="">
-      <div class="setup-hint">From a Spotify app at developer.spotify.com/dashboard</div>
-    </div>
-    <div class="setup-field">
-      <label for="sw-sp-secret">Spotify client secret</label>
-      <input type="password" id="sw-sp-secret" placeholder="">
-    </div>
-    <div class="setup-field">
-      <label for="sw-slskd-user">slskd username</label>
-      <input type="text" id="sw-slskd-user" placeholder="">
-    </div>
-    <div class="setup-field">
-      <label for="sw-slskd-pass">slskd password</label>
-      <input type="password" id="sw-slskd-pass" placeholder="">
+      <div class="setup-error" id="sw-err-rekordbox_master_db"></div>
     </div>
 
     <div class="setup-actions">
@@ -432,47 +461,62 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
     <p class="setup-sub">Changes take effect immediately — no server restart needed.</p>
     <div id="sp-problems" class="setup-problems" style="display:none;"></div>
 
-    <div class="setup-step-label">Library</div>
-    <div class="setup-field-row">
-      <div class="setup-field">
-        <label for="sp-library-root">Library root directory</label>
-        <input type="text" id="sp-library-root">
+    <div class="setup-step-label">Music library folder</div>
+    <div class="setup-field" data-field="library_root">
+      <label for="sp-library-root">Downloads, database, playlists and logs are kept here</label>
+      <div class="setup-input-row">
+        <input type="text" id="sp-library-root" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn" data-browse-dir="sp-library-root">Browse…</button>
       </div>
-      <button type="button" class="btn" data-browse-dir="sp-library-root">Browse…</button>
+      <div class="setup-error" id="sp-err-library_root"></div>
     </div>
 
-    <div class="setup-step-label">Rekordbox</div>
-    <div class="setup-checkbox-row">
-      <input type="checkbox" id="sp-rb-enabled">
-      <label for="sp-rb-enabled">Use Rekordbox tag sync</label>
-    </div>
-    <div class="setup-field-row" id="sp-rb-master-row">
-      <div class="setup-field">
-        <label for="sp-rb-master">Rekordbox master.db path</label>
-        <input type="text" id="sp-rb-master">
-      </div>
-      <button type="button" class="btn" data-browse-file="sp-rb-master">Browse…</button>
-    </div>
-
-    <div class="setup-step-label">Credentials <span class="faint" style="font-size:10.5px;text-transform:none;letter-spacing:0;">(leave blank to keep existing)</span></div>
-    <div class="setup-field">
+    <div class="setup-step-label">Spotify &amp; Soulseek accounts <span class="setup-required">required to download</span> <span class="faint" style="font-size:10.5px;text-transform:none;letter-spacing:0;">(leave blank to keep existing)</span></div>
+    <div class="setup-field" data-field="spotify_client_id">
       <label for="sp-sp-id">Spotify client ID</label>
-      <input type="text" id="sp-sp-id" autocomplete="off">
+      <input type="text" id="sp-sp-id" autocomplete="off" spellcheck="false">
+      <div class="setup-error" id="sp-err-spotify_client_id"></div>
     </div>
-    <div class="setup-field">
+    <div class="setup-field" data-field="spotify_client_secret">
       <label for="sp-sp-secret">Spotify client secret</label>
       <input type="password" id="sp-sp-secret" autocomplete="off">
+      <div class="setup-error" id="sp-err-spotify_client_secret"></div>
     </div>
-    <div class="setup-field">
-      <label for="sp-slskd-user">slskd username</label>
-      <input type="text" id="sp-slskd-user" autocomplete="off">
+    <div class="setup-field" data-field="slskd_username">
+      <label for="sp-slskd-user">Soulseek username</label>
+      <input type="text" id="sp-slskd-user" autocomplete="off" spellcheck="false">
+      <div class="setup-error" id="sp-err-slskd_username"></div>
     </div>
-    <div class="setup-field">
-      <label for="sp-slskd-pass">slskd password</label>
+    <div class="setup-field" data-field="slskd_password">
+      <label for="sp-slskd-pass">Soulseek password</label>
       <input type="password" id="sp-slskd-pass" autocomplete="off">
+      <div class="setup-error" id="sp-err-slskd_password"></div>
     </div>
-    <div style="margin-top:6px;margin-bottom:12px;">
-      <button type="button" class="btn btn-sm" id="sp-slskd-config" title="Open slskd.yml in Notepad">slskd config ↗</button>
+    <div class="setup-field" data-field="soulseek_dir">
+      <label for="sp-slsk-dir">Soulseek download folder</label>
+      <div class="setup-input-row">
+        <input type="text" id="sp-slsk-dir" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn" data-browse-dir="sp-slsk-dir">Browse…</button>
+      </div>
+      <div class="setup-hint" id="sp-slsk-dir-hint" style="font-size:11px;color:var(--text-faint);">Where slskd saves downloads before STACKS files them into your library. Leave empty for the default.</div>
+      <div class="setup-error" id="sp-err-soulseek_dir"></div>
+    </div>
+    <div style="margin-bottom:12px;">
+      <button type="button" class="btn btn-sm" id="sp-slskd-config" title="Open slskd.yml in Notepad (read-only reference: STACKS rewrites this file from these settings every time it launches slskd, keeping the previous one as slskd.yml.bak)">slskd config ↗</button>
+    </div>
+
+    <div class="setup-step-label">Rekordbox <span class="setup-optional">optional</span></div>
+    <div class="setup-checkbox-row">
+      <input type="checkbox" id="sp-rb-enabled">
+      <label for="sp-rb-enabled">Sync tags and playlists with Rekordbox</label>
+    </div>
+    <div class="setup-field" id="sp-rb-master-row" data-field="rekordbox_master_db">
+      <label for="sp-rb-master">Rekordbox database file (master.db)</label>
+      <div class="setup-input-row">
+        <input type="text" id="sp-rb-master" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn" data-browse-file="sp-rb-master">Browse…</button>
+      </div>
+      <div class="setup-error" id="sp-err-rekordbox_master_db"></div>
     </div>
 
     <div class="setup-step-label">Spotify Auth</div>
@@ -482,6 +526,22 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
       <button type="button" id="sp-reauth-btn" class="btn btn-sm" style="display:none;">Re-authenticate</button>
     </div>
     <div id="sp-auth-hint" style="display:none;margin-bottom:12px;"></div>
+    <div style="display:flex;align-items:center;gap:12px;margin:4px 0 6px;flex-wrap:wrap;">
+      <button type="button" id="sp-pop-refresh" class="btn btn-sm">Refresh Spotify popularity</button>
+      <span style="font-size:11px;color:var(--text-faint);">Updates the 0–100 popularity score for every track that came from Spotify. Downloads keep it up to date for the playlists they read.</span>
+    </div>
+
+    <div class="setup-step-label">Updates</div>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px;flex-wrap:wrap;">
+      <span id="sp-version" style="font-size:12px;color:var(--text-dim);">STACKS</span>
+      <button type="button" id="sp-update-check" class="btn btn-sm">Check for updates now</button>
+      <span id="sp-update-result" style="font-size:12px;color:var(--text-dim);"></span>
+    </div>
+    <div class="setup-checkbox-row">
+      <input type="checkbox" id="sp-update-auto">
+      <label for="sp-update-auto">Check for updates when STACKS starts</label>
+    </div>
+    <div class="setup-hint" style="font-size:11px;color:var(--text-faint);margin:-4px 0 10px 24px;">Asks github.com whether a newer STACKS release exists. Nothing is sent except your IP address and the STACKS version. Updates are only installed when you click <i>Download &amp; install</i>; your settings and library are kept.</div>
 
     <div class="setup-step-label">Display</div>
     <div class="setup-checkbox-row">
@@ -514,7 +574,11 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
 
   <header class="topbar">
     <div class="brand">
+      <!-- LEGACY LOGO: swap back to revert (also saved as assets/stacks-logo-legacy.svg; set .brand-mark back to 20px)
       <svg class="brand-mark" viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="3" rx=".5" stroke="var(--accent-signal)" stroke-width="1.5"/><rect x="3" y="10.5" width="18" height="3" rx=".5" stroke="var(--text-primary)" stroke-width="1.5"/><rect x="3" y="17" width="18" height="3" rx=".5" stroke="var(--text-primary)" stroke-width="1.5" opacity=".5"/></svg>
+      -->
+      <!-- App icon, same geometry as assets/stacks-icon.svg -->
+      <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="28" fill="#000"/><g fill="none" stroke="#C462DD" stroke-linecap="round" stroke-linejoin="round"><path d="M60 98 L60 162 L112 130 Z" stroke-width="13"/><path d="M120 84 H198 M135 113 H198 M135 143 H198 M120 172 H198" stroke-width="10"/></g></svg>
       <div class="brand-text">STACKS</div>
       <div class="brand-sub">Library Console</div>
     </div>
@@ -526,6 +590,15 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
     <div class="status-pill" id="pill-sync" title="Go to Tag Authority">
       <svg viewBox="0 0 24 24" fill="none"><path d="M4 12a8 8 0 0113.6-5.7M20 12a8 8 0 01-13.6 5.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M17 4v3h-3M7 20v-3h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span id="pill-sync-text">checking…</span>
+    </div>
+    <div class="status-pill ok" id="pill-update" style="display:none;cursor:pointer;" title="A newer version of STACKS is available — click for details">
+      <svg viewBox="0 0 24 24" fill="none"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span id="pill-update-text">Update available</span>
+      <span id="pill-update-dismiss" title="Hide until the next version" style="margin-left:4px;opacity:.7;">&times;</span>
+    </div>
+    <div class="status-pill ok" id="pill-reload" style="display:none;cursor:pointer;" title="The STACKS server restarted (for example after an update). Reload so this page matches it.">
+      <svg viewBox="0 0 24 24" fill="none"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span id="pill-reload-text">STACKS was restarted — click to reload</span>
     </div>
 
     <div class="topbar-spacer"></div>
@@ -561,6 +634,13 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
             </div>
           </div>
           <span class="faint mono" id="cm-hint" style="font-size:10.5px;max-width:280px;line-height:1.4;">run p02 to enable clustering methods</span>
+          <div style="display:flex;flex-direction:column;gap:4px;margin-left:auto;">
+            <span class="ctrl-label">View</span>
+            <div class="btn-group" id="map-dim-group">
+              <button class="btn btn-sm active" data-dim="2d" title="Flat map: zoom, pan and circle-select">2D</button>
+              <button class="btn btn-sm" data-dim="3d" title="3D map: drag to rotate, Shift- or right-drag to circle-select, scroll to zoom">3D</button>
+            </div>
+          </div>
         </div>
         <div class="map-layout">
           <div class="map-canvas-wrap">
@@ -571,6 +651,8 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
                   <circle id="sel-circle" class="sel-circle" cx="0" cy="0" r="0" style="display:none;"></circle>
                 </g>
               </svg>
+              <canvas class="map-3d" id="map-3d" style="display:none;"></canvas>
+              <div class="map-3d-hint mono" id="map-3d-hint" style="display:none;">Drag to rotate · Shift- or right-drag to circle-select · scroll to zoom · click a track for details</div>
               <div class="map-tooltip" id="map-tooltip"></div>
               <button class="btn btn-sm map-reset" id="btn-reset-view" title="Reset zoom and pan to fit all tracks">Reset view</button>
               <div class="selection-bar" id="selection-bar">
@@ -770,7 +852,7 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
         <div class="view-head">
           <div>
             <div class="view-title">Run Pipeline</div>
-            <div class="view-desc">Launch orchestrator stages without leaving the browser. Output streams to the terminal below. Real execution order: pipeline_00 → pipeline_01 → manual RB import → pipeline_02 → pipeline_03.</div>
+            <div class="view-desc">Launch orchestrator stages without leaving the browser. Output streams to the terminal below. Run order: Download &amp; Sync → Embed &amp; Register → manual Rekordbox import → Cluster &amp; Generate Playlists → Tag &amp; Sync.</div>
           </div>
           <button class="btn btn-primary" id="btn-run-all" title="Runs all stages in order, using each stage's configured args below">Run full pipeline</button>
         </div>
@@ -783,10 +865,11 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
           <button class="btn" id="btn-slskd-stop"   style="display:none;padding:3px 10px;font-size:12px;" title="Stop the Soulseek daemon">Stop slskd</button>
         </div>
         <div id="slskd-warn" style="display:none;font-size:12px;padding:8px 12px;border-radius:6px;background:var(--accent-warn-dim);border:1px solid rgba(255,107,74,.35);color:var(--accent-warn);margin-bottom:12px;line-height:1.6;">
-          ⚠ <strong>slskd.exe not found.</strong>
-          Go to <a href="https://github.com/slskd/slskd/releases" target="_blank" style="color:inherit;text-decoration:underline;">github.com/slskd/slskd/releases</a>,
-          download the latest Windows release, unzip it, and place <code style="background:rgba(255,107,74,.15);padding:1px 4px;border-radius:3px;">slskd.exe</code>
-          in the <code style="background:rgba(255,107,74,.15);padding:1px 4px;border-radius:3px;">slskd/</code> folder inside your library root. Then try again.
+          ⚠ <strong>STACKS can't find slskd (the Soulseek downloader).</strong>
+          Run the STACKS installer again to repair it. Or download the latest Windows release from
+          <a href="https://github.com/slskd/slskd/releases" target="_blank" style="color:inherit;text-decoration:underline;">github.com/slskd/slskd/releases</a>,
+          unzip it, and put <code style="background:rgba(255,107,74,.15);padding:1px 4px;border-radius:3px;">slskd.exe</code>
+          in the <code style="background:rgba(255,107,74,.15);padding:1px 4px;border-radius:3px;">slskd</code> folder inside your music library folder. Then try again.
         </div>
         <div class="stage-grid" id="stage-grid"></div>
         <div class="panel-title" style="margin-bottom:8px;margin-top:6px;">Utilities</div>
@@ -962,8 +1045,7 @@ function makeTrack(clusterDef){
   return {
     id: "t"+(trackSeq++), title: genTitle(), artist: genArtist(),
     bpm, key: genKey(), cluster_id: clusterDef.id, tags, autoTags: cloneTags(tags),
-    energy: Math.round(rand(25,98)), danceability: Math.round(rand(30,97)),
-    sp_energy: rand(0,1), sp_danceability: rand(0,1), sp_playcount: randInt(0,500),
+    danceability: Math.round(rand(30,97)), sp_popularity: randInt(0,100),
     vocals_prob: rand(0,1), rating: Math.round(rand(0,5)*2)/2, party_score: Math.round(rand(20,95)),
     preference_score: Math.round(rand(10,99)),
     mood_aggressive: rand(0,1), mood_happy: rand(0,1), mood_relaxed: rand(0,1), mood_party: rand(0,1),
@@ -974,8 +1056,6 @@ function makeTrack(clusterDef){
 
 const METRIC_COLUMNS = [
   {key:"danceability", label:"Danceability (Essentia)", fmt:"bar100", get:t=>t.danceability},
-  {key:"sp_energy", label:"Energy (Spotify)", fmt:"frac", get:t=>t.sp_energy},
-  {key:"sp_danceability", label:"Danceability (Spotify)", fmt:"frac", get:t=>t.sp_danceability},
   {key:"vocals_prob", label:"Vocals probability", fmt:"frac", get:t=>t.vocals_prob},
   {key:"party_score", label:"Party score", fmt:"bar100", get:t=>t.party_score},
   {key:"preference_score", label:"Preference score", fmt:"bar100", get:t=>t.preference_score},
@@ -983,7 +1063,9 @@ const METRIC_COLUMNS = [
   {key:"mood_happy", label:"Mood: Happy", fmt:"frac", get:t=>t.mood_happy},
   {key:"mood_relaxed", label:"Mood: Relaxed", fmt:"frac", get:t=>t.mood_relaxed},
   {key:"mood_party", label:"Mood: Party", fmt:"frac", get:t=>t.mood_party},
-  {key:"sp_playcount", label:"Spotify plays", fmt:"int", get:t=>t.sp_playcount},
+  // Spotify's 0-100 score for how much a track is played *recently*, relative to all
+  // others. Not a play count: Spotify doesn't publish those through its API.
+  {key:"sp_popularity", label:"Spotify popularity (0–100)", fmt:"int", get:t=>t.sp_popularity},
 ];
 function metricByKey(k){ return METRIC_COLUMNS.find(m=>m.key===k); }
 let _metricRangeCache = {};
@@ -1200,6 +1282,7 @@ function switchView(name){
   if(name === "map" && STATE.map.projections === null){
     _loadMapProjections();
   }
+  if(name === "map" && MAP3D.on){ requestAnimationFrame(()=>{ map3dDraw(); map3dKick(); }); }
   if(name === "tagdiff"){
     const diffMode = document.getElementById("diff-mode-toggle").checked;
     if(diffMode) renderTagDiff(); else renderTagEdit();
@@ -1239,6 +1322,229 @@ function toast(msg){
   c.appendChild(el);
   requestAnimationFrame(()=>{ el.style.opacity=1; el.style.transform="translateY(0)"; });
   setTimeout(()=>{ el.style.opacity=0; el.style.transform="translateY(6px)"; setTimeout(()=>el.remove(),250); }, 3400);
+}
+/* Small modal dialog. buttons: [{label, primary, onClick(dlg)}]; onClick returning false keeps
+   it open. Returns {el, body, setBusy(bool), close()} so callers can show progress inside. */
+function showDialog(title, bodyHtml, buttons){
+  const ov = document.createElement("div");
+  ov.className = "setup-overlay";
+  ov.innerHTML = `<div class="setup-card" style="max-width:480px;">
+    <h1 style="margin:0 0 10px;font-size:17px;">${escapeHtml(title)}</h1>
+    <div class="dlg-body" style="font-size:12.5px;line-height:1.55;color:var(--text-dim);">${bodyHtml}</div>
+    <div class="setup-actions" style="gap:8px;"></div></div>`;
+  const actions = ov.querySelector(".setup-actions");
+  const dlg = { el: ov, body: ov.querySelector(".dlg-body"),
+    close(){ ov.remove(); },
+    setBusy(b){ actions.querySelectorAll("button").forEach(x=> x.disabled = b); } };
+  (buttons || [{label:"OK", primary:true}]).forEach(bt=>{
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "btn" + (bt.primary ? " btn-primary" : "");
+    b.textContent = bt.label;
+    b.addEventListener("click", async ()=>{
+      const keep = bt.onClick ? await bt.onClick(dlg) : undefined;
+      if(keep !== false) dlg.close();
+    });
+    actions.appendChild(b);
+  });
+  document.body.appendChild(ov);
+  return dlg;
+}
+function fmtBytes(b){
+  if(b >= 1e9) return (b/1e9).toFixed(1)+" GB";
+  if(b >= 1e6) return Math.round(b/1e6)+" MB";
+  return Math.max(1, Math.round(b/1e3))+" KB";
+}
+async function restartSlskd(){
+  try{
+    await fetch("/api/slskd/stop", {method:"POST"});
+    await new Promise(r=>setTimeout(r, 1500));
+    await readApi(await fetch("/api/slskd/launch", {method:"POST"}));
+    toast("slskd restarted with the new download folder");
+  } catch(err){ toast(err.status ? err.message : NO_BACKEND_MSG); }
+}
+/* After the Soulseek download folder changed in Settings: offer to bring the old folder's
+   files along (pipeline + slskd stay consistent), and to restart slskd so it uses the new one. */
+function offerSoulseekMove(ch){
+  const restartNote = ch.slskd_running
+    ? `<p style="margin:10px 0 0;">slskd is running and still downloads into the old folder until it restarts.</p>` : "";
+  if(!ch.files){
+    if(ch.slskd_running){
+      showDialog("Restart slskd?", `<p style="margin:0;">Soulseek downloads now go to <b>${escapeHtml(ch.to)}</b>.</p>${restartNote}`,
+        [{label:"Later"}, {label:"Restart slskd", primary:true, onClick: ()=>{ restartSlskd(); }}]);
+    }
+    return;
+  }
+  const body = `<p style="margin:0;">Soulseek downloads now go to <b>${escapeHtml(ch.to)}</b>.</p>
+    <p style="margin:10px 0 0;">The old folder <b>${escapeHtml(ch.from)}</b> still holds ${ch.files} file${ch.files===1?"":"s"} (${fmtBytes(ch.bytes)}).
+    Move ${ch.files===1?"it":"them"} to the new folder? Downloads that haven't been filed into your library yet are only picked up from the new folder.</p>${restartNote}`;
+  const doMove = async (dlg)=>{
+    dlg.setBusy(true);
+    dlg.body.innerHTML = `<p style="margin:0;">Moving ${ch.files} files… this can take a few minutes on another drive. Keep this tab open.</p>`;
+    try{
+      if(ch.slskd_running){ await fetch("/api/slskd/stop", {method:"POST"}); await new Promise(r=>setTimeout(r, 1500)); }
+      const r = await readApi(await fetch("/api/soulseek/move", {method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({from_dir: ch.from})}));
+      let msg = `Moved ${r.moved} file${r.moved===1?"":"s"}.`;
+      if(r.skipped_count) msg += ` ${r.skipped_count} stayed in the old folder because a file with the same name already exists in the new one:<br><span class="mono" style="font-size:11px;">${r.skipped.map(escapeHtml).join("<br>")}${r.skipped_count>r.skipped.length?"<br>…":""}</span>`;
+      if(ch.slskd_running){ await readApi(await fetch("/api/slskd/launch", {method:"POST"})); msg += "<br>slskd restarted with the new folder."; }
+      dlg.body.innerHTML = `<p style="margin:0;">${msg}</p>`;
+    } catch(err){
+      dlg.body.innerHTML = `<p style="margin:0;color:var(--accent-warn);">${escapeHtml(err.status ? err.message : NO_BACKEND_MSG)}</p>`;
+    }
+    dlg.el.querySelector(".setup-actions").innerHTML = "";
+    const ok = document.createElement("button"); ok.type="button"; ok.className="btn btn-primary"; ok.textContent="Close";
+    ok.addEventListener("click", ()=> dlg.close());
+    dlg.el.querySelector(".setup-actions").appendChild(ok);
+    return false;
+  };
+  showDialog("Move Soulseek downloads?", body, [
+    {label: ch.slskd_running ? "Leave them, restart slskd" : "Leave them", onClick: ()=>{ if(ch.slskd_running) restartSlskd(); }},
+    {label: ch.slskd_running ? "Stop slskd, move, restart" : "Move files", primary:true, onClick: doMove},
+  ]);
+}
+/* Parse an API reply. A failed request (or a body that isn't JSON, e.g. a server
+   error page) becomes an Error whose message is something a person can act on. */
+async function readApi(res){
+  let body = null;
+  try{ body = await res.json(); }catch(_){ /* not JSON */ }
+  if(!res.ok){
+    const d = body && body.detail;
+    const err = new Error(typeof d === "string" && d ? d
+      : `STACKS ran into a problem (error ${res.status}). Details are in the STACKS console window.`);
+    err.status = res.status;
+    throw err;
+  }
+  if(body === null){
+    const err = new Error("STACKS sent a reply it couldn't understand. Details are in the STACKS console window.");
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+const NO_BACKEND_MSG = "STACKS isn't responding. Close this tab and open STACKS again from the Start Menu.";
+
+/* Mark form fields the server rejected: red outline + message under the field.
+   `prefix` is "sw" (first-run form) or "sp" (settings panel). */
+function applyFieldErrors(scopeId, prefix, errors){
+  document.querySelectorAll(`#${scopeId} [data-field]`).forEach(el=>{
+    const f = el.dataset.field, msg = errors && errors[f];
+    el.classList.toggle("has-error", !!msg);
+    const out = document.getElementById(`${prefix}-err-${f}`);
+    if(out) out.textContent = msg || "";
+  });
+}
+/* Summary box above a form: only the problems that don't belong to one field. */
+function showSetupSummary(el, result){
+  const fieldMsgs = new Set(Object.values(result.field_errors || {}));
+  const general = (result.problems || []).filter(p=>!fieldMsgs.has(p));
+  const lines = [];
+  if(fieldMsgs.size) lines.push("Please check the highlighted fields.");
+  general.forEach(p=>lines.push(p));
+  if(!lines.length) lines.push("Setup isn't finished yet.");
+  el.style.display = "block";
+  el.innerHTML = lines.map(p=>escapeHtml(p)).join("<br>");
+}
+function scrollToFirstError(scopeId){
+  const first = document.querySelector(`#${scopeId} .has-error`);
+  if(first) first.scrollIntoView({block:"center", behavior:"smooth"});
+}
+
+/* ---- update check ---- */
+function applyUpdatePill(d){
+  const pill = document.getElementById("pill-update");
+  let dismissed = null;
+  try{ dismissed = localStorage.getItem("updateDismissed"); }catch(_){}
+  if(!d || !d.update_available || dismissed === d.latest){ pill.style.display = "none"; return; }
+  document.getElementById("pill-update-text").textContent = "Update available: v" + d.latest;
+  pill.dataset.url = d.release_url || d.installer_url || "";
+  pill.dataset.latest = d.latest;
+  pill.title = "STACKS v" + d.latest + " is available — click for details";
+  _lastUpdateInfo = d;
+  pill.style.display = "flex";
+}
+let _lastUpdateInfo = null;
+/* Restart/update watcher: the server gets a new boot_id every time it starts. If it
+   changes under an open tab, this page may be older than the server (e.g. after an
+   update), so offer a reload instead of running stale code against a new API. */
+let _bootId = null, _bootVersion = null;
+async function checkServerRestart(){
+  let v;
+  try{ v = await (await fetch("/api/version", {cache:"no-store"})).json(); }catch(_){ return null; }
+  if(!v || !v.boot_id) return null;
+  if(_bootId === null){ _bootId = v.boot_id; _bootVersion = v.version; return v; }
+  if(v.boot_id !== _bootId){
+    const pill = document.getElementById("pill-reload");
+    document.getElementById("pill-reload-text").textContent =
+      v.version !== _bootVersion ? `Updated to v${v.version} — click to reload` : "STACKS was restarted — click to reload";
+    pill.style.display = "flex";
+  }
+  return v;
+}
+/* Update panel: what's new + one-click install (download → checksum → installer starts →
+   STACKS closes; the installer's "Launch STACKS now" brings the new version up). */
+function openUpdatePanel(d){
+  d = d || _lastUpdateInfo;
+  if(!d || !d.update_available) return;
+  const notes = (d.notes || "").trim();
+  const body = `
+    <p style="margin:0;">STACKS <b>v${escapeHtml(d.latest)}</b> is available (you have v${escapeHtml(d.current)}).</p>
+    ${notes ? `<div style="margin:12px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius);max-height:220px;overflow:auto;white-space:pre-wrap;font-size:11.5px;color:var(--text-dim);">${escapeHtml(notes)}</div>` : ""}
+    <p style="margin:12px 0 0;font-size:11.5px;color:var(--text-faint);">Your settings, accounts and music library are kept.
+    STACKS downloads the installer${d.installer_size ? " ("+fmtBytes(d.installer_size)+")" : ""}, checks it, and starts it; Windows asks for permission.
+    STACKS then closes, and the installer's <i>Launch STACKS now</i> box opens the new version.</p>
+    ${d.release_url ? `<p style="margin:8px 0 0;font-size:11.5px;"><a href="${escapeHtml(d.release_url)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline;">Release page on GitHub</a></p>` : ""}`;
+  showDialog("Update STACKS", body, [
+    {label:"Not now"},
+    {label:"Download & install", primary:true, onClick: async (dlg)=>{
+      dlg.setBusy(true);
+      try{
+        await readApi(await fetch("/api/update/install", {method:"POST"}));
+      } catch(err){
+        dlg.setBusy(false);
+        dlg.body.insertAdjacentHTML("beforeend", `<p style="margin:10px 0 0;color:var(--accent-warn);">${escapeHtml(err.status ? err.message : NO_BACKEND_MSG)}</p>`);
+        return false;
+      }
+      const status = document.createElement("p");
+      status.style.cssText = "margin:12px 0 0;color:var(--text-primary);";
+      dlg.body.appendChild(status);
+      const poll = async ()=>{
+        let s;
+        try{ s = await (await fetch("/api/update/status")).json(); }
+        catch(_){
+          status.textContent = "STACKS has closed for the update. Finish the installer; this page reloads by itself when the new version is running.";
+          // Wait for the new server (new boot_id), then load its page.
+          const waitNew = async ()=>{
+            const v = await checkServerRestart();
+            if(v && v.boot_id !== _bootId){ location.reload(); return; }
+            setTimeout(waitNew, 3000);
+          };
+          setTimeout(waitNew, 3000);
+          return;
+        }
+        if(s.phase === "downloading"){
+          status.textContent = "Downloading… " + fmtBytes(s.done) + (s.total ? " of " + fmtBytes(s.total) : "");
+        } else if(s.phase === "verifying"){
+          status.textContent = "Checking the download…";
+        } else if(s.phase === "launching"){
+          status.textContent = "Starting the installer. Click Yes when Windows asks for permission.";
+        } else if(s.phase === "closing"){
+          status.textContent = "The installer is running. STACKS closes now and reopens when the update is done.";
+        } else if(s.phase === "error"){
+          status.style.color = "var(--accent-warn)";
+          status.textContent = "Update stopped: " + s.error;
+          dlg.setBusy(false);
+          return;
+        }
+        setTimeout(poll, 700);
+      };
+      poll();
+      return false;
+    }},
+  ]);
+}
+async function checkForUpdates(force){
+  try{ return await readApi(await fetch("/api/update-check" + (force ? "?force=true" : ""))); }
+  catch(_){ return null; }
 }
 function typeLabel(t){
   return {export_m3u8:"export .m3u8", sync_tags:"sync tags", run_stage:"run stage"}[t] || t;
@@ -1342,7 +1648,7 @@ function renderLegend(){
       const count = STATE.tracks.filter(t=>t.cluster_id===c.id).length;
       const checked = STATE.map.activeClusters.has(c.id) ? "checked" : "";
       return `<label class="legend-item"><input type="checkbox" data-cluster="${c.id}" ${checked}>
-      <span class="swatch" style="background:${c.color}"></span><span>${c.name}</span>
+      <span class="swatch" style="background:${c.color}"></span><span class="legend-name">${escapeHtml(c.name)}</span>
       <span class="legend-count mono">${count}</span></label>`;
     }).join("");
   document.getElementById("legend-toggle-all").addEventListener("click", ()=>{
@@ -1396,11 +1702,12 @@ function renderMapDots(){
     circle.addEventListener("click", e=>{ e.stopPropagation(); openDetail(t.id); });
     g.appendChild(circle);
   });
+  if(MAP3D.on) map3dDraw();        // legend toggles / method switches / selections show in 3D too
 }
 function showTooltip(e,t,c){
   const tip = document.getElementById("map-tooltip");
   tip.innerHTML = `<div class="t-title">${escapeHtml(t.title)}</div><div class="dim">${escapeHtml(t.artist)}</div>
-    <div class="mono" style="margin-top:5px;color:var(--text-dim);">${t.bpm} BPM · ${fmtKey(t.key, t.key_alpha)} · ${c.name}</div>`;
+    <div class="mono" style="margin-top:5px;color:var(--text-dim);">${t.bpm} BPM · ${fmtKey(t.key, t.key_alpha)} · ${escapeHtml(c.name)}</div>`;
   tip.style.display = "block"; positionTooltip(e);
 }
 function positionTooltip(e){
@@ -1410,6 +1717,200 @@ function positionTooltip(e){
   tip.style.top = Math.max(8, e.clientY-wrap.top-10)+"px";
 }
 function hideTooltip(){ document.getElementById("map-tooltip").style.display = "none"; }
+
+/* =====================================================================
+   3D LIBRARY MAP — plain Canvas 2D, no library. Tracks are points from the Cluster
+   stage's 3D UMAP (db/umap_3d.json, centred, radius 1). Each frame: rotate (yaw/pitch),
+   perspective-project, sort back-to-front, draw a pre-shaded sphere sprite per point.
+   Colours, legend filters and the cluster method follow the 2D map's state.
+   ===================================================================== */
+const MAP3D = { on:false, loaded:false, data:null, idx:null, yaw:0.7, pitch:-0.35, zoom:1,
+                spin:true, drag:null, sel:null, raf:0, proj:[], sprites:new Map(), hoverId:null };
+async function map3dLoad(){
+  if(MAP3D.loaded) return MAP3D.data;
+  try{
+    const d = await (await fetch("/api/umap/3d")).json();
+    MAP3D.data = d && d.available && d.coords && d.paths ? d : null;
+    MAP3D.loaded = true;          // only cache a real answer; retry after a failed request
+  }catch(_){ MAP3D.data = null; }
+  MAP3D.idx = MAP3D.data ? new Map(MAP3D.data.paths.map((p,i)=>[p,i])) : null;
+  return MAP3D.data;
+}
+function map3dSprite(color){
+  let s = MAP3D.sprites.get(color);
+  if(s) return s;
+  const n = 64;
+  s = document.createElement("canvas"); s.width = s.height = n;
+  const g = s.getContext("2d");
+  const grad = g.createRadialGradient(n*0.36, n*0.33, n*0.03, n*0.5, n*0.5, n*0.5);
+  grad.addColorStop(0, "rgba(255,255,255,0.95)");      // specular highlight
+  grad.addColorStop(0.22, color);
+  grad.addColorStop(0.72, color);
+  grad.addColorStop(1, "rgba(0,0,0,0.9)");              // shadowed rim
+  g.fillStyle = grad;
+  g.beginPath(); g.arc(n/2, n/2, n/2 - 0.5, 0, Math.PI*2); g.fill();
+  MAP3D.sprites.set(color, s);
+  return s;
+}
+function map3dDraw(){
+  const cv = document.getElementById("map-3d");
+  if(!MAP3D.on || !cv || cv.offsetParent === null) return;
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if(cv.width !== Math.round(w*dpr) || cv.height !== Math.round(h*dpr)){ cv.width = Math.round(w*dpr); cv.height = Math.round(h*dpr); }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if(!MAP3D.data){
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--text-dim").trim() || "#999";
+    ctx.font = "13px system-ui, sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("No 3D layout yet: run the Cluster stage once (Run Pipeline page) to create it.", w/2, h/2);
+    MAP3D.proj = [];
+    return;
+  }
+  const cy = Math.cos(MAP3D.yaw), sy = Math.sin(MAP3D.yaw), cp = Math.cos(MAP3D.pitch), sp = Math.sin(MAP3D.pitch);
+  const R = Math.min(w, h) * 0.40 * MAP3D.zoom, camD = 3.0;
+  const coords = MAP3D.data.coords, noiseId = STATE.noise.id;
+  const pts = [];
+  for(const t of STATE.tracks){
+    const i = MAP3D.idx.get(t.id);
+    if(i === undefined) continue;
+    const c3 = coords[i];
+    const x1 =  c3[0]*cy + c3[2]*sy, z1 = -c3[0]*sy + c3[2]*cy;   // yaw (around Y)
+    const y2 =  c3[1]*cp - z1*sp,    z2 =  c3[1]*sp + z1*cp;      // pitch (around X); +z = toward viewer
+    const p = camD / (camD - z2);
+    pts.push({t, x: w/2 + x1*R*p, y: h/2 - y2*R*p, z: z2, p});
+  }
+  pts.sort((a, b)=> a.z - b.z);                                    // far first, near drawn on top
+  const base = Math.max(2.2, 3.6 * Math.sqrt(MAP3D.zoom));
+  const sel = MAP3D.sel, selR2 = sel ? sel.r*sel.r : 0;
+  for(const q of pts){
+    const t = q.t, c = clusterById(t.cluster_id) || STATE.noise;
+    const active = STATE.map.activeClusters.has(t.cluster_id);
+    const r = (t.cluster_id === noiseId ? base*0.75 : base) * q.p;
+    const depth = (q.z + 1) / 2;                                   // 0 far .. 1 near
+    const inSel = !!sel && active && ((q.x-sel.x)**2 + (q.y-sel.y)**2 <= selR2);
+    ctx.globalAlpha = active ? (sel && !inSel ? 0.25 : 0.45 + 0.55*depth) : 0.06;
+    ctx.drawImage(map3dSprite(c.color), q.x - r, q.y - r, r*2, r*2);
+    if(inSel || (!sel && STATE.map.selection.has(t.id)) || t.id === MAP3D.hoverId){
+      ctx.globalAlpha = 1; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(q.x, q.y, r + 1.5, 0, Math.PI*2); ctx.stroke();
+    }
+    q.r = r; q.active = active; q.inSel = inSel;
+  }
+  ctx.globalAlpha = 1;
+  if(sel){                                                         // the circle being drawn
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent-signal").trim() || "#b8ff3d";
+    ctx.save();
+    ctx.setLineDash([4, 3]); ctx.lineWidth = 1; ctx.strokeStyle = accent;
+    ctx.fillStyle = "rgba(184,255,61,.07)";
+    ctx.beginPath(); ctx.arc(sel.x, sel.y, sel.r, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+  MAP3D.proj = pts;
+}
+function map3dLoop(){
+  MAP3D.raf = 0;
+  const cv = document.getElementById("map-3d");
+  if(!MAP3D.on || !cv || cv.offsetParent === null) return;      // hidden: stop until shown again
+  if(MAP3D.spin && !MAP3D.drag) MAP3D.yaw += 0.0025;
+  map3dDraw();
+  if(MAP3D.spin || MAP3D.drag) MAP3D.raf = requestAnimationFrame(map3dLoop);
+}
+function map3dKick(){ if(!MAP3D.raf) MAP3D.raf = requestAnimationFrame(map3dLoop); }
+function map3dPick(e){
+  const cv = document.getElementById("map-3d"), rect = cv.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  for(let k = MAP3D.proj.length - 1; k >= 0; k--){                 // front-most first
+    const q = MAP3D.proj[k];
+    if(!q.active) continue;
+    const dx = q.x - mx, dy = q.y - my, rr = Math.max(q.r, 4) + 2;
+    if(dx*dx + dy*dy <= rr*rr) return q.t;
+  }
+  return null;
+}
+async function setMapDimension(dim){
+  const want3d = dim === "3d";
+  document.querySelectorAll("#map-dim-group [data-dim]").forEach(b=> b.classList.toggle("active", b.dataset.dim === dim));
+  document.getElementById("map-svg").style.display = want3d ? "none" : "";
+  document.getElementById("map-3d").style.display = want3d ? "" : "none";
+  document.getElementById("map-3d-hint").style.display = want3d ? "" : "none";
+  hideTooltip();
+  MAP3D.on = want3d;
+  try{ localStorage.setItem("mapDim", dim); }catch(_){}
+  if(want3d){ await map3dLoad(); map3dDraw(); map3dKick(); }
+}
+function setupMap3d(){
+  const cv = document.getElementById("map-3d");
+  document.getElementById("map-dim-group").addEventListener("click", e=>{
+    const b = e.target.closest("[data-dim]"); if(b) setMapDimension(b.dataset.dim);
+  });
+  const canvasXY = e=>{ const rc = cv.getBoundingClientRect(); return {x:e.clientX - rc.left, y:e.clientY - rc.top}; };
+  cv.addEventListener("contextmenu", e=> e.preventDefault());     // right-drag = circle-select
+  cv.addEventListener("pointerdown", e=>{
+    MAP3D.spin = false;
+    cv.setPointerCapture(e.pointerId); hideTooltip();
+    if(e.shiftKey || e.button === 2){                              // circle-select
+      const p = canvasXY(e);
+      MAP3D.sel = {x:p.x, y:p.y, r:0};
+      MAP3D.hoverId = null;
+      map3dDraw();
+      return;
+    }
+    if(e.button !== 0) return;
+    MAP3D.drag = {x:e.clientX, y:e.clientY, yaw:MAP3D.yaw, pitch:MAP3D.pitch, moved:false};
+    cv.classList.add("dragging");
+    map3dKick();
+  });
+  cv.addEventListener("pointermove", e=>{
+    if(MAP3D.sel){
+      const p = canvasXY(e);
+      MAP3D.sel.r = Math.hypot(p.x - MAP3D.sel.x, p.y - MAP3D.sel.y);
+      map3dDraw();
+      return;
+    }
+    const d = MAP3D.drag;
+    if(d){
+      const dx = e.clientX - d.x, dy = e.clientY - d.y;
+      if(Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
+      MAP3D.yaw = d.yaw + dx * 0.008;
+      MAP3D.pitch = Math.max(-1.5, Math.min(1.5, d.pitch + dy * 0.008));
+      return;
+    }
+    const t = map3dPick(e);
+    const id = t ? t.id : null;
+    if(t) showTooltip(e, t, clusterById(t.cluster_id) || STATE.noise); else hideTooltip();
+    if(id !== MAP3D.hoverId){ MAP3D.hoverId = id; map3dDraw(); }
+  });
+  const end = e=>{
+    if(MAP3D.sel){
+      const sel = MAP3D.sel;
+      map3dDraw();                                                 // refresh inSel for the final circle
+      MAP3D.sel = null;
+      if(sel.r > 3){
+        STATE.map.selection = new Set(MAP3D.proj.filter(q=> q.inSel).map(q=> q.t.id));
+        updateSelectionUI(); renderMapDots();                      // same path as the 2D circle
+      }
+      map3dDraw();
+      return;
+    }
+    const d = MAP3D.drag; if(!d) return;
+    MAP3D.drag = null; cv.classList.remove("dragging");
+    if(!d.moved){ const t = map3dPick(e); if(t) openDetail(t.id); }
+    map3dDraw();
+  };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
+  cv.addEventListener("pointerleave", ()=>{ if(!MAP3D.drag && !MAP3D.sel){ hideTooltip(); if(MAP3D.hoverId){ MAP3D.hoverId = null; map3dDraw(); } } });
+  cv.addEventListener("wheel", e=>{
+    e.preventDefault();
+    MAP3D.zoom = Math.max(0.4, Math.min(8, MAP3D.zoom * Math.exp(-e.deltaY * 0.0012)));
+    map3dDraw();
+  }, {passive:false});
+  window.addEventListener("resize", ()=>{ if(MAP3D.on) map3dDraw(); });
+  let saved = "2d";
+  try{ saved = localStorage.getItem("mapDim") || "2d"; }catch(_){}
+  if(saved === "3d") setMapDimension("3d");
+}
 
 function displayPoint(svg, clientX, clientY){
   const pt = svg.createSVGPoint();
@@ -1480,7 +1981,9 @@ function setupMapInteraction(){
 
   document.getElementById("btn-reset-view").addEventListener("click", ()=>{
     STATE.map.camera = {scale:1,tx:0,ty:0}; applyCamera();
+    if(MAP3D.on){ MAP3D.yaw = 0.7; MAP3D.pitch = -0.35; MAP3D.zoom = 1; map3dDraw(); }
   });
+  setupMap3d();
   document.getElementById("cm-method-group").addEventListener("click", e=>{
     const btn = e.target.closest("[data-method]"); if(!btn) return;
     _buildVariantButtons(btn.dataset.method);
@@ -1612,7 +2115,8 @@ function _applyClusterMethod(methodKey, variantKey){
   const nonNoise = ids.filter(id=>id!==-1);
   const newClusters = {};
   nonNoise.forEach((id,i)=>{
-    newClusters[id] = { id, name:method.label+" "+(id+1), color:_clusterColor(i, nonNoise.length) };
+    const named = variant.names && variant.names[String(id)];
+    newClusters[id] = { id, name: named || (method.label+" "+(id+1)), color:_clusterColor(i, nonNoise.length) };
   });
   const newNoise = { id:-1, name:"Unclassified", color: STATE.noise.color };
 
@@ -1644,7 +2148,7 @@ async function openDetail(trackId){
   const c = clusterById(t.cluster_id);
   const addedStr = t.date_added ? t.date_added.slice(0,10) : "—";
   document.getElementById("detail-panel-body").innerHTML = `
-    <div class="cluster-tag dim" style="margin-top:2px;"><span class="swatch" style="background:${c.color}"></span>${c.name}</div>
+    <div class="cluster-tag dim" style="margin-top:2px;"><span class="swatch" style="background:${c.color}"></span>${escapeHtml(c.name)}</div>
     <div class="dp-title">${escapeHtml(t.title)}</div>
     <div class="dp-artist">${escapeHtml(t.artist)}</div>
     <div class="dp-grid">
@@ -1677,7 +2181,7 @@ async function openDetail(trackId){
     const nbEl = document.getElementById("dp-neighbors");
     if(!nbEl || _detailTrackId !== trackId) return;
     if(!data.neighbors || !data.neighbors.length){
-      nbEl.innerHTML = `<div class="faint" style="padding:8px 0;font-size:12px;">No neighbors — run pipeline_02 to generate embeddings.</div>`;
+      nbEl.innerHTML = `<div class="faint" style="padding:8px 0;font-size:12px;">No neighbours yet — run Embed &amp; Register, then Cluster &amp; Generate Playlists.</div>`;
       return;
     }
     nbEl.innerHTML = data.neighbors.map(n=>{
@@ -1765,7 +2269,7 @@ function rebuildFilterOptions(prefix, ui){
       avail.add(t.cluster_id);
     });
     clusterSel.innerHTML = `<option value="">All clusters</option>`
-      + allClusterDefs().filter(c=>avail.has(c.id)).map(c=>`<option value="${c.id}">${c.name}</option>`).join("");
+      + allClusterDefs().filter(c=>avail.has(c.id)).map(c=>`<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("");
     // Sync select to state (not to previous DOM value, which may be stale after a programmatic cluster change)
     clusterSel.value = ui.cluster === "" ? "" : String(ui.cluster);
   }
@@ -1920,7 +2424,7 @@ function renderTracks(){
       <td><div style="display:flex;align-items:center;"><button class="row-play" data-play="${t.id}"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5l12 7-12 7z"/></svg></button>
         <div><div style="font-weight:500;">${escapeHtml(t.title)}</div><div class="dim" style="font-size:11.5px;">${t.artist.split(", ").map(a=>`<span class="artist-link" data-artist="${escapeHtml(a)}" style="cursor:pointer;" title="Filter by artist">${escapeHtml(a)}</span>`).join(", ")}</div></div></div></td>
       <td class="mono">${t.bpm}</td><td class="mono dim"><span class="key-link" data-key="${escapeHtml(fmtKey(t.key,t.key_alpha))}" style="cursor:pointer;" title="Filter by key">${fmtKey(t.key, t.key_alpha)}</span></td>
-      <td><span class="cluster-tag" data-cluster="${c.id}" style="cursor:pointer;" title="Filter by cluster"><span class="swatch" style="background:${c.color}"></span>${c.name}</span></td>
+      <td><span class="cluster-tag" data-cluster="${c.id}" style="cursor:pointer;" title="Filter by cluster"><span class="swatch" style="background:${c.color}"></span>${escapeHtml(c.name)}</span></td>
       <td>${renderStars(t.id, t.rating)}</td>
       <td>${metricCellHtml(mA,t)}</td><td>${metricCellHtml(mB,t)}</td><td class="mono dim">${fmtDuration(t.duration)}</td>
     </tr>`;
@@ -2160,7 +2664,7 @@ function renderTagDiff(){
       <td>${spTd}</td>
       <td>${ledgerTd}</td>
       <td>${status}</td><td class="dim" style="font-size:12px;">${action}</td>
-      <td>${(drift.rbDrift||drift.spDrift) ? `<button class="btn btn-sm btn-warn" data-track="${t.id}" data-target="${syncTarget}" title="Ledger wins — queue a sync to push these tags to ${syncTarget==='both'?'RB + Spotify':syncTarget==='rb'?'Rekordbox':'Spotify'}. Drift clears in ~5s. Run pipeline_03 to apply for real.">Override → Queue</button>` : ""}</td></tr>`;
+      <td>${(drift.rbDrift||drift.spDrift) ? `<button class="btn btn-sm btn-warn" data-track="${t.id}" data-target="${syncTarget}" title="Ledger wins — queue a sync to push these tags to ${syncTarget==='both'?'RB + Spotify':syncTarget==='rb'?'Rekordbox':'Spotify'}. Drift clears in ~5s. Run Tag &amp; Sync to apply for real.">Override → Queue</button>` : ""}</td></tr>`;
   }).join("");
   document.getElementById("tagdiff-tbody").querySelectorAll("button[data-track]").forEach(btn=>{
     btn.addEventListener("click", ()=>{
@@ -2523,29 +3027,87 @@ function _slskdPreFlight(){
     if(!st.exe_present){
       const warn = document.getElementById("slskd-warn");
       if(warn) warn.style.display = "block";
-      appendPipelineLog("✗ slskd.exe not found — see warning above.");
-      appendPipelineLog("  Download: https://github.com/slskd/slskd/releases");
-      appendPipelineLog("  Place slskd.exe in the slskd/ folder, then try again.");
+      appendPipelineLog("✗ STACKS can't find slskd (the Soulseek downloader) — see the warning above.");
+      appendPipelineLog("  Run the STACKS installer again to repair it, then try again.");
       return false;
     }
     if(!st.running){
       appendPipelineLog("▷ slskd not running — launching…");
       return fetch("/api/slskd/launch", {method:"POST"})
         .then(r=>r.json())
-        .then(res=>{
+        .then(async res=>{
           if(res.ok){
             _slskdUrl = res.browser_url || res.url || _slskdUrl;
-            appendPipelineLog(`✓ slskd launched — continuing pipeline…`);
-            _slskdReady = true;
-            setTimeout(refreshSlskdPanel, 4000);
+            // Wait until slskd is up and logged in to Soulseek: starting the download
+            // stage earlier made it find slskd unreachable and skip Soulseek all run.
+            appendPipelineLog("  waiting for slskd to start and log in to Soulseek…");
+            const ready = await waitForSlskd({timeoutMs:90000, needLogin:true});
+            if(ready){ appendPipelineLog("✓ slskd is ready — continuing pipeline…"); _slskdReady = true; }
+            else appendPipelineLog("⚠ slskd didn't get ready within 90 s — continuing; Soulseek may be skipped this run.");
+            refreshSlskdPanel();
           } else {
-            appendPipelineLog(`⚠ slskd launch failed — ${res.detail||"check server logs"}`);
+            appendPipelineLog(`⚠ slskd couldn't be started — ${res.detail||"see the STACKS console window for details"}`);
           }
           return true; // proceed with pipeline regardless
         });
     }
+    if(!st.ui_ready || (st.soulseek && !/LoggedIn/i.test(st.soulseek))){
+      // Running but still starting up (e.g. launched a few seconds ago from Settings).
+      appendPipelineLog("  slskd is still starting — waiting for it…");
+      return waitForSlskd({timeoutMs:60000, needLogin:true}).then(ready=>{
+        appendPipelineLog(ready ? "✓ slskd is ready — continuing pipeline…"
+                                : "⚠ slskd isn't fully ready — continuing; Soulseek may be skipped this run.");
+        return true;
+      });
+    }
     return true;
   }).catch(()=>true);
+}
+
+/* slskd answers its API a moment before it serves the web page, and logs in to
+   the Soulseek network after that. Poll /api/slskd/status until it is usable. */
+function _slskdUsable(st, needLogin){
+  if(!st || !st.running || !st.ui_ready) return false;
+  return !(needLogin && st.soulseek && !/LoggedIn/i.test(st.soulseek));
+}
+async function waitForSlskd({timeoutMs=60000, needLogin=false}={}){
+  const t0 = Date.now();
+  while(Date.now() - t0 < timeoutMs){
+    let st = null;
+    try{ st = await fetch("/api/slskd/status").then(r=>r.json()); }catch(_){}
+    if(st) _slskdUrl = st.browser_url || st.url || _slskdUrl;
+    if(_slskdUsable(st, needLogin)) return st;
+    await new Promise(r=> setTimeout(r, 1000));
+  }
+  return null;
+}
+// Open the tab inside the click (so popup blockers allow it) with a "starting"
+// note; it is pointed at slskd once slskd actually serves its page.
+function _slskdPlaceholderTab(){
+  let w = null;
+  try{ w = window.open("", "_blank"); }catch(_){}
+  if(w){
+    try{
+      w.document.title = "slskd: starting…";
+      w.document.body.style.cssText = "margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0e0e10;color:#bbb;font:14px system-ui,sans-serif;";
+      w.document.body.textContent = "Starting slskd… this tab opens it as soon as it's ready.";
+    }catch(_){}
+  }
+  return w;
+}
+async function openSlskdWhenReady(w){
+  const st = await waitForSlskd({timeoutMs:60000});
+  const url = (st && (st.browser_url || st.url)) || _slskdUrl;
+  if(st){
+    if(w && !w.closed){ try{ w.location.href = url; return; }catch(_){} }
+    showDialog("slskd is ready", "Your browser blocked the new tab. Open slskd from here:",
+      [{label:"Open slskd", primary:true, onClick:()=>{ window.open(url, "_blank"); }}, {label:"Close"}]);
+    return;
+  }
+  const msg = "slskd didn't start within a minute. Check the slskd window for errors, then press Open slskd again.";
+  appendPipelineLog("⚠ " + msg);
+  if(w && !w.closed){ try{ w.document.body.textContent = msg; }catch(_){} }
+  else toast(msg);
 }
 
 const _SP_AUTH_CACHE_KEY = "spAuthTs";
@@ -2559,7 +3121,7 @@ async function _spotifyPreFlight(){
     const d = await fetch("/api/spotify/status").then(r=>r.json());
     if(d.authenticated){ _spAuthSetCached(); return true; }
   } catch(e){ return true; } // status check failed — don't block
-  appendPipelineLog("⚠ Spotify not authenticated — pipeline_00 will fail on Spotify steps");
+  appendPipelineLog("⚠ Spotify isn't connected yet — Download & Sync will fail on its Spotify steps. Connect it in Settings.");
   toast("Spotify not connected — authenticate first");
   document.getElementById("settings-toggle").click();
   return false;
@@ -2581,21 +3143,22 @@ function wireSlskdPanel(){
       const el = document.getElementById("stage-card-p00"); const s = findStage("p00");
       if(el && s){ const i = _activePipelineStages().findIndex(x=>x.id==="p00"); el.outerHTML = renderStageCardHtml(s, i>=0?i+1:null); }
     }
+    const tab = _slskdPlaceholderTab();
     fetch("/api/slskd/launch", {method:"POST"})
       .then(r=>r.json())
       .then(res=>{
-        const openUrl = res.browser_url || res.url || _slskdUrl;
         if(res.ok){
-          appendPipelineLog(`▷ slskd launched — opening ${openUrl} in 5 s…`);
-          setTimeout(()=> window.open(openUrl, "_blank"), 5000);
+          appendPipelineLog(`▷ slskd launched — opening it as soon as it's ready…`);
+          openSlskdWhenReady(tab).then(refreshSlskdPanel);
         } else {
           appendPipelineLog(`⚠ slskd launch: ${res.detail||"error"}`);
+          if(tab && !tab.closed) tab.close();
         }
         setTimeout(refreshSlskdPanel, 4000);
-      }).catch(()=> setTimeout(refreshSlskdPanel, 4000));
+      }).catch(()=>{ if(tab && !tab.closed) tab.close(); setTimeout(refreshSlskdPanel, 4000); });
   });
   document.getElementById("btn-slskd-open").addEventListener("click", ()=>{
-    setTimeout(()=> window.open(_slskdUrl, "_blank"), 2000);
+    openSlskdWhenReady(_slskdPlaceholderTab());
   });
   document.getElementById("btn-slskd-stop").addEventListener("click", ()=>{
     fetch("/api/slskd/stop", {method:"POST"})
@@ -2644,12 +3207,31 @@ function openPlaylistPicker(stageId, flag){
     _ppShowConnectSpotify();
   });
 }
+/* Sort options for the picker. "Spotify order" = how Spotify lists them (usually newest
+   made/followed first; Spotify publishes no creation date). The extra fields come from
+   _sp_list_playlists.py; an older cached list lacks them until refreshed (↻). */
+function _ppSortKey(){ try{ return localStorage.getItem("ppSort") || "spotify"; }catch(_){ return "spotify"; } }
+function _ppSorted(list){
+  const mode = _ppSortKey();
+  const byPos = (a,b)=> (a.pos ?? 1e9) - (b.pos ?? 1e9);
+  const arr = list.map((p,i)=> ({...p, pos: p.pos ?? i}));
+  if(mode === "name") return arr.sort((a,b)=> a.name.localeCompare(b.name, undefined, {sensitivity:"base", numeric:true}));
+  if(mode === "tracks") return arr.sort((a,b)=> (b.tracks ?? -1) - (a.tracks ?? -1) || byPos(a,b));
+  if(mode === "mine") return arr.sort((a,b)=> (b.mine === true) - (a.mine === true) || byPos(a,b));
+  return arr.sort(byPos);
+}
 function _renderPpPage(){
-  const total = _ppPlaylists.length;
+  const mode = _ppSortKey();
+  const sorted = _ppSorted(_ppPlaylists);
+  const total = sorted.length;
   const pages = Math.ceil(total / PP_PAGE) || 1;
+  if(_ppPage > pages - 1) _ppPage = pages - 1;
   const start = _ppPage * PP_PAGE;
-  const slice = _ppPlaylists.slice(start, start + PP_PAGE);
-  document.getElementById("pp-page-label").textContent = `Page ${_ppPage+1} of ${pages}  ·  ${total} playlists`;
+  const slice = sorted.slice(start, start + PP_PAGE);
+  const needsRefresh = (mode === "tracks" && sorted.length && sorted.every(p=> p.tracks == null))
+                    || (mode === "mine" && sorted.length && sorted.every(p=> p.mine == null));
+  document.getElementById("pp-page-label").textContent = `Page ${_ppPage+1} of ${pages}  ·  ${total} playlists`
+    + (needsRefresh ? "  ·  press ↻ to load track counts" : "");
   document.getElementById("pp-prev").disabled = _ppPage === 0;
   document.getElementById("pp-next").disabled = _ppPage >= pages - 1;
   document.getElementById("pp-list").innerHTML = slice.map(pl=>{
@@ -2657,7 +3239,7 @@ function _renderPpPage(){
     return `<div class="pp-row" data-name="${escapeHtml(pl.name)}"
       style="padding:7px 16px;cursor:pointer;font-size:13px;display:flex;align-items:center;gap:10px;user-select:none;
         ${sel?'background:rgba(74,222,128,.12);color:var(--accent-green);':''}"
-    ><span style="font-size:11px;width:16px;flex-shrink:0;text-align:center;">${sel?'✓':''}</span>${escapeHtml(pl.name)}</div>`;
+    ><span style="font-size:11px;width:16px;flex-shrink:0;text-align:center;">${sel?'✓':''}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(pl.name)}</span>${pl.tracks != null ? `<span class="mono" style="font-size:11px;color:var(--text-faint);">${pl.tracks}</span>` : ""}</div>`;
   }).join("");
   _renderPpCount();
 }
@@ -2726,6 +3308,12 @@ function wirePpModal(){
     const name = row.dataset.name;
     if(_ppSelected.has(name)) _ppSelected.delete(name); else _ppSelected.add(name);
     _renderPpPage();
+  });
+  const ppSort = document.getElementById("pp-sort");
+  ppSort.value = _ppSortKey();
+  ppSort.addEventListener("change", ()=>{
+    try{ localStorage.setItem("ppSort", ppSort.value); }catch(_){}
+    _ppPage = 0; _renderPpPage();
   });
   document.getElementById("pp-prev").addEventListener("click", ()=>{ if(_ppPage>0){ _ppPage--; _renderPpPage(); } });
   document.getElementById("pp-next").addEventListener("click", ()=>{ const pages=Math.ceil(_ppPlaylists.length/PP_PAGE)||1; if(_ppPage<pages-1){ _ppPage++; _renderPpPage(); } });
@@ -2853,6 +3441,55 @@ function _onStageComplete(stageId, exitCode, partOfAll){
   }
 }
 
+// Follow the running stage's log over SSE. `PIPELINE.streamSeen` counts the lines
+// already shown, so a reconnect resumes (`?start=N`) instead of replaying the log.
+function _openStageStream(stageId, partOfAll){
+  if(_pipelineES){ _pipelineES.close(); _pipelineES = null; }
+  _pipelineES = new EventSource("/api/pipeline/events?start=" + (PIPELINE.streamSeen || 0));
+  _pipelineES.onmessage = ev => {
+    const d = JSON.parse(ev.data);
+    if(d.line !== undefined){
+      PIPELINE.streamSeen = (PIPELINE.streamSeen || 0) + 1;
+      appendPipelineLog(d.line);
+      PIPELINE.progress = Math.min(PIPELINE.progress + 0.5, 99);
+      refreshStageCard(stageId); updateMonitorUI();
+    }
+    if(d.done){
+      if(d.log_file) PIPELINE.fullRunLogFiles.push(d.log_file);
+      _pipelineES.close(); _pipelineES = null;
+      _onStageComplete(stageId, d.exit_code, partOfAll);
+    }
+  };
+  _pipelineES.onerror = () => {
+    // A dropped connection says nothing about the stage itself: it runs on the
+    // server regardless. Keep the chain alive and find out what happened,
+    // instead of abandoning the remaining stages (this is how a "full run"
+    // could silently stop after cluster and never reach the tag stage).
+    if(_pipelineES){ _pipelineES.close(); _pipelineES = null; }
+    _resumeStageStream(stageId, partOfAll, 0);
+  };
+}
+async function _resumeStageStream(stageId, partOfAll, attempt){
+  try{
+    const st = await fetch("/api/pipeline/status").then(r=>r.json());
+    if(st.running){ _openStageStream(stageId, partOfAll); return; }
+    if(st.exit_code !== null && st.exit_code !== undefined){
+      if(st.log_file) PIPELINE.fullRunLogFiles.push(st.log_file);
+      _onStageComplete(stageId, st.exit_code, partOfAll);     // finished while we were disconnected
+      return;
+    }
+  }catch(e){ /* server unreachable right now -- retry below */ }
+  if(attempt < 40){
+    if(attempt === 0) appendPipelineLog("… connection to server lost — retrying");
+    setTimeout(() => _resumeStageStream(stageId, partOfAll, attempt + 1), 3000);
+    return;
+  }
+  PIPELINE.running = false; PIPELINE.current = null;
+  PIPELINE.stageStatus[stageId] = "error";
+  appendPipelineLog("✗ lost connection to server");
+  setRunButtonsDisabled(false); refreshStageCard(stageId); updatePipelineUI(); updateMonitorUI();
+}
+
 async function runStage(stageId, partOfAll){
   const stage = findStage(stageId);
   if(!stage || stage.manual || PIPELINE.running) return;
@@ -2877,28 +3514,8 @@ async function runStage(stageId, partOfAll){
     body: JSON.stringify({stage: stageId, args: argsList}),
   }).then(r => {
     if(!r.ok) return r.json().then(e => { throw new Error(e.detail || r.statusText); });
-    if(_pipelineES){ _pipelineES.close(); _pipelineES = null; }
-    _pipelineES = new EventSource("/api/pipeline/events");
-    _pipelineES.onmessage = ev => {
-      const d = JSON.parse(ev.data);
-      if(d.line !== undefined){
-        appendPipelineLog(d.line);
-        PIPELINE.progress = Math.min(PIPELINE.progress + 0.5, 99);
-        refreshStageCard(stageId); updateMonitorUI();
-      }
-      if(d.done){
-        if(d.log_file) PIPELINE.fullRunLogFiles.push(d.log_file);
-        _pipelineES.close(); _pipelineES = null;
-        _onStageComplete(stageId, d.exit_code, partOfAll);
-      }
-    };
-    _pipelineES.onerror = () => {
-      _pipelineES.close(); _pipelineES = null;
-      PIPELINE.running = false; PIPELINE.current = null;
-      PIPELINE.stageStatus[stageId] = "error";
-      appendPipelineLog("✗ lost connection to server");
-      setRunButtonsDisabled(false); refreshStageCard(stageId); updatePipelineUI(); updateMonitorUI();
-    };
+    PIPELINE.streamSeen = 0;
+    _openStageStream(stageId, partOfAll);
   }).catch(err => {
     PIPELINE.running = false; PIPELINE.current = null;
     PIPELINE.stageStatus[stageId] = "error";
@@ -3185,7 +3802,10 @@ function renderSetBuilder(){
   const items = STATE.setBuilder.items.map(trackById).filter(Boolean);
   const totalSec = items.reduce((s,t)=>s+t.duration,0);
   const avgBpm = items.length ? Math.round(items.reduce((s,t)=>s+t.bpm,0)/items.length) : 0;
-  document.getElementById("sb-stats").innerHTML = `<span>${items.length} tracks</span><span>${fmtDuration(totalSec)}</span><span>${avgBpm||"—"} avg BPM</span>`;
+  const playSetBtn = items.length
+    ? `<button class="btn btn-sm sb-play-set" id="sb-play-set" title="Play the set from the top (or pause/resume it)"></button>` : "";
+  document.getElementById("sb-stats").innerHTML = `${playSetBtn}<span>${items.length} tracks</span><span>${fmtDuration(totalSec)}</span><span>${avgBpm||"—"} avg BPM</span>`;
+  document.getElementById("sb-play-set")?.addEventListener("click", playSet);
 
   const listEl = document.getElementById("sb-list");
   if(items.length===0){ listEl.innerHTML = `<div class="sb-empty">Drag tracks here, or double-click a track on the left.</div>`; }
@@ -3193,7 +3813,9 @@ function renderSetBuilder(){
     listEl.innerHTML = items.map((t,i)=>{
       const c = clusterById(t.cluster_id);
       return `<div class="sb-item" draggable="true" data-idx="${i}" data-track="${t.id}">
-        <span class="ix mono">${i+1}</span><span class="swatch" style="background:${c.color}"></span>
+        <span class="ix mono">${i+1}</span>
+        <button class="row-play" data-play="${t.id}" draggable="false" style="flex-shrink:0;" title="Play the set from here"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5l12 7-12 7z"/></svg></button>
+        <span class="swatch" style="background:${c.color}"></span>
         <div class="tt-main"><div class="tt-title">${escapeHtml(t.title)}</div><div class="tt-meta">${escapeHtml(t.artist)} · ${t.bpm} BPM</div></div>
         <button class="sb-remove" data-remove="${t.id}" title="Remove from set">✕</button>
       </div>`;
@@ -3211,7 +3833,13 @@ function renderSetBuilder(){
     });
   });
   document.querySelectorAll("#sb-list [data-remove]").forEach(btn=> btn.addEventListener("click", ()=> sbRemoveTrack(btn.dataset.remove)));
+  document.querySelectorAll("#sb-list [data-play]").forEach(btn=> btn.addEventListener("click", e=>{
+    e.stopPropagation();
+    if(PLAYER.trackId===btn.dataset.play && PLAYER.context==="set") togglePlay();
+    else loadAndPlay(btn.dataset.play, "set");
+  }));
 
+  syncPlayButtonHighlight();
   renderSbSuggestions();
 }
 function setupSetBuilderDnd(){
@@ -3282,7 +3910,9 @@ function setupSetBuilderDnd(){
 /* =====================================================================
    PLAYER (mock transport + BPM click via WebAudio)
    ===================================================================== */
-const PLAYER = { trackId:null, isPlaying:false, elapsed:0, audioCtx:null, clickId:null, elapsedId:null, waveform:null, waveformTrackId:null };
+// context: what Next/Prev and auto-advance step through. "set" = the Set Builder list
+// (stops after the last track); "library" = the current Tracks order (wraps around).
+const PLAYER = { trackId:null, isPlaying:false, elapsed:0, audioCtx:null, clickId:null, elapsedId:null, waveform:null, waveformTrackId:null, context:"library" };
 function ensureAudioCtx(){ if(!PLAYER.audioCtx){ const Ctx = window.AudioContext||window.webkitAudioContext; if(Ctx) PLAYER.audioCtx = new Ctx(); } }
 function playClick(){
   if(!PLAYER.audioCtx) return;
@@ -3305,14 +3935,39 @@ function loadTrack(id){
   if(PLAYER.isPlaying){ audio.play().catch(()=>{}); }
   fetchWaveform(id);
   renderPlayerBar();
+  syncPlayButtonHighlight();
+}
+function playingSet(){
+  return PLAYER.context === "set" && STATE.setBuilder.items.includes(PLAYER.trackId);
 }
 function syncPlayButtonHighlight(){
   document.querySelectorAll(".row-play").forEach(btn=>{
     btn.classList.toggle("now-playing", btn.dataset.play === PLAYER.trackId && PLAYER.isPlaying);
   });
+  const inSet = playingSet();
+  document.querySelectorAll("#sb-list .sb-item").forEach(row=>{
+    row.classList.toggle("playing", inSet && row.dataset.track === PLAYER.trackId);
+  });
+  const setBtn = document.getElementById("sb-play-set");
+  if(setBtn){
+    const on = inSet && PLAYER.isPlaying;
+    setBtn.classList.toggle("playing", on);
+    setBtn.innerHTML = on
+      ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5h3v14H8zM13 5h3v14h-3z"/></svg>Pause'
+      : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5l12 7-12 7z"/></svg>' + (inSet ? "Resume" : "Play set");
+  }
 }
-function loadAndPlay(id){
+// "Play set" button: start the set from the top, or pause/resume it if it's already the
+// thing playing.
+function playSet(){
+  const items = STATE.setBuilder.items;
+  if(!items.length) return;
+  if(playingSet()) togglePlay();
+  else loadAndPlay(items[0], "set");
+}
+function loadAndPlay(id, context){
   const audio = document.getElementById("pb-audio");
+  PLAYER.context = context || "library";
   PLAYER.trackId = id; PLAYER.elapsed = 0; PLAYER.isPlaying = true;
   audio.src = "/api/audio?track_id=" + encodeURIComponent(id);
   audio.play().catch(()=>{});
@@ -3329,16 +3984,34 @@ function togglePlay(){
   syncPlayButtonHighlight();
 }
 function playbackContext(){
-  if(STATE.setBuilder.items.includes(PLAYER.trackId)) return STATE.setBuilder.items;
+  if(playingSet()) return STATE.setBuilder.items;
   return STATE.tracksUI.lastOrder.length ? STATE.tracksUI.lastOrder : STATE.tracks.map(t=>t.id);
 }
-function stepTrack(dir){
+// auto = called because the track ended (not a Next/Prev click).
+function stepTrack(dir, auto){
   if(!PLAYER.trackId) return;
+  const inSet = playingSet();
   const ctx = playbackContext();
   const idx = ctx.indexOf(PLAYER.trackId);
   if(idx===-1) return;
-  const next = ctx[(idx+dir+ctx.length)%ctx.length];
-  if(PLAYER.isPlaying) loadAndPlay(next); else loadTrack(next);
+  let ni = idx + dir;
+  if(inSet){
+    // A set has a start and an end: no wrapping around.
+    if(ni < 0) return;
+    if(ni >= ctx.length){
+      if(auto){
+        PLAYER.isPlaying = false;
+        renderPlayerBar(); syncPlayButtonHighlight();
+        toast("End of set");
+      }
+      return;
+    }
+  } else {
+    ni = (ni + ctx.length) % ctx.length;
+  }
+  const next = ctx[ni];
+  if(PLAYER.isPlaying) loadAndPlay(next, inSet ? "set" : "library");
+  else loadTrack(next);
 }
 function drawWaveform(){
   const canvas = document.getElementById("pb-scrub");
@@ -3436,7 +4109,7 @@ function setupPlayer(){
     PLAYER.elapsed = Math.floor(audio.currentTime);
     renderPlayerBar();
   });
-  audio.addEventListener("ended", ()=> stepTrack(1));
+  audio.addEventListener("ended", ()=> stepTrack(1, true));
   document.getElementById("pb-play").addEventListener("click", togglePlay);
   document.getElementById("pb-next").addEventListener("click", ()=> stepTrack(1));
   document.getElementById("pb-prev").addEventListener("click", ()=> stepTrack(-1));
@@ -3515,10 +4188,17 @@ function setupSettingsPanel(){
 
   document.getElementById("settings-toggle").addEventListener("click", async ()=>{
     let status;
-    try{ status = await fetch("/api/setup").then(r=>r.json()); }
-    catch(err){ toast("Couldn't reach backend: "+err.message); return; }
+    try{ status = await readApi(await fetch("/api/setup")); }
+    catch(err){ toast(err.status ? err.message : NO_BACKEND_MSG); return; }
     const v = status.values;
+    applyFieldErrors("settings-form", "sp", {});
     document.getElementById("sp-library-root").value = v.library_root || "";
+    document.getElementById("sp-slsk-dir").value = v.soulseek_dir || "";
+    document.getElementById("sp-slsk-dir").placeholder = v.soulseek_dir_default || "";
+    document.getElementById("sp-slsk-dir").dataset.loaded = v.soulseek_dir || "";
+    document.getElementById("sp-update-auto").checked = !!v.updates_check_enabled;
+    document.getElementById("sp-version").textContent = "STACKS v" + (v.version || "?");
+    document.getElementById("sp-update-result").textContent = "";
     document.getElementById("sp-rb-enabled").checked = !!v.rekordbox_enabled;
     document.getElementById("sp-key-alpha").checked = STATE.config.keyAlpha;
     document.getElementById("sp-rb-master").value = v.rekordbox_master_db || "";
@@ -3573,10 +4253,57 @@ function setupSettingsPanel(){
   document.getElementById("sp-connect-btn").addEventListener("click", _openSpotifyAuth);
   document.getElementById("sp-reauth-btn").addEventListener("click", _openSpotifyAuth);
 
+  document.getElementById("sp-pop-refresh").addEventListener("click", async ()=>{
+    try{
+      await readApi(await fetch("/api/pipeline/run", {method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({stage:"sp_popularity", args:[]})}));
+    } catch(err){ toast(err.status ? err.message : NO_BACKEND_MSG); return; }
+    const dlg = showDialog("Refreshing Spotify popularity",
+      `<p style="margin:0;">Asking Spotify for the popularity score of every Spotify track in your library…</p>
+       <p class="mono" id="pop-progress" style="margin:10px 0 0;font-size:11.5px;color:var(--text-primary);"></p>`,
+      [{label:"Close", onClick: ()=>{ toast("Still refreshing in the background"); }}]);
+    const line = dlg.body.querySelector("#pop-progress");
+    const es = new EventSource("/api/pipeline/events?start=0");
+    es.onmessage = ev=>{
+      const m = JSON.parse(ev.data);
+      if(m.line && m.line.trim()) line.textContent = m.line.trim();
+      if(m.done){
+        es.close();
+        if(m.exit_code === 0){
+          loadRealData().then(()=>{ renderTracks(); }).catch(()=>{});
+          if(!dlg.el.isConnected) toast("Spotify popularity updated");
+        } else {
+          line.style.color = "var(--accent-warn)";
+        }
+      }
+    };
+    es.onerror = ()=> es.close();
+  });
+
+  document.getElementById("sp-update-check").addEventListener("click", async ()=>{
+    const btn = document.getElementById("sp-update-check"), out = document.getElementById("sp-update-result");
+    btn.disabled = true; out.textContent = "Checking…";
+    const d = await checkForUpdates(true);
+    btn.disabled = false;
+    if(!d || d.error){ out.textContent = "Couldn't reach GitHub. Check your internet connection and try again."; return; }
+    applyUpdatePill(d);
+    if(d.update_available){
+      out.textContent = "Version " + d.latest + " is available. ";
+      const a = document.createElement("a");
+      a.href = "#"; a.textContent = "Update now…";
+      a.style.color = "inherit"; a.style.textDecoration = "underline";
+      a.addEventListener("click", ev=>{ ev.preventDefault(); openUpdatePanel(d); });
+      out.appendChild(a);
+    } else {
+      out.textContent = d.latest ? "You're up to date." : "No newer release found.";
+    }
+  });
+
   document.getElementById("sp-cancel").addEventListener("click", ()=> panel.style.display = "none");
   document.getElementById("sp-close-x").addEventListener("click", ()=> panel.style.display = "none");
   document.getElementById("sp-slskd-config").addEventListener("click", ()=>{
-    fetch("/api/open-slskd-config").then(r=>r.json()).then(d=>toast("Opened "+d.opened)).catch(()=>toast("slskd.yml not found"));
+    fetch("/api/open-slskd-config").then(readApi).then(d=>toast("Opened "+d.opened))
+      .catch(err=>toast(err.status ? err.message : NO_BACKEND_MSG));
   });
   document.getElementById("settings-panel").addEventListener("click", e=>{ if(e.target.id==="settings-panel") panel.style.display="none"; });
 
@@ -3585,7 +4312,7 @@ function setupSettingsPanel(){
     saveBtn.disabled = true; saveBtn.textContent = "Saving…";
     problemsEl.style.display = "none";
     try{
-      const res = await fetch("/api/setup", {
+      const result = await readApi(await fetch("/api/setup", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
           library_root: document.getElementById("sp-library-root").value,
@@ -3595,12 +4322,17 @@ function setupSettingsPanel(){
           spotify_client_secret: document.getElementById("sp-sp-secret").value,
           slskd_username: document.getElementById("sp-slskd-user").value,
           slskd_password: document.getElementById("sp-slskd-pass").value,
+          updates_check_enabled: document.getElementById("sp-update-auto").checked,
+          // only sent when edited, so an untouched field never rewrites the stored value
+          ...(document.getElementById("sp-slsk-dir").value.trim() !== (document.getElementById("sp-slsk-dir").dataset.loaded||"")
+              ? {soulseek_dir: document.getElementById("sp-slsk-dir").value} : {}),
         }),
-      });
-      const result = await res.json();
+      }));
+      applyFieldErrors("settings-form", "sp", result.field_errors);
       if(result.setup_complete){
         panel.style.display = "none";
         toast("Settings saved");
+        if(result.soulseek_change) offerSoulseekMove(result.soulseek_change);
         STATE.config.rekordbox_enabled = document.getElementById("sp-rb-enabled").checked;
         buildStageGrid();
         buildStepper();
@@ -3611,12 +4343,12 @@ function setupSettingsPanel(){
           document.getElementById("track-count-meta").textContent = STATE.tracks.length+" tracks";
         }).catch(()=>{});
       } else {
-        problemsEl.style.display = "block";
-        problemsEl.innerHTML = (result.problems||[]).map(p=>escapeHtml(p)).join("<br>") || "Still missing required fields.";
+        showSetupSummary(problemsEl, result);
+        scrollToFirstError("settings-form");
       }
     } catch(err){
       problemsEl.style.display = "block";
-      problemsEl.textContent = "Couldn't reach the backend: "+err.message;
+      problemsEl.textContent = err.status ? "Couldn't save your settings. " + err.message : NO_BACKEND_MSG;
     } finally {
       saveBtn.disabled = false; saveBtn.textContent = "Save";
     }
@@ -3633,7 +4365,7 @@ function setupSettingsPanel(){
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({ also_clear_secrets: document.getElementById("sp-reset-secrets").checked }),
       });
-      if(!res.ok) throw new Error("HTTP "+res.status);
+      if(!res.ok) throw new Error("the server answered with error "+res.status);
       location.reload();
     } catch(err){
       toast("Reset failed: "+err.message);
@@ -3657,7 +4389,7 @@ function wireMapActions(){
   });
   document.getElementById("btn-open-playlists").addEventListener("click", ()=>{
     fetch("/api/open-playlists-folder").then(r=>r.json()).then(d=>{
-      if(!d.ok) toast("Could not open folder: "+(d.error||"unknown error"));
+      if(!d.ok) toast("Could not open folder: "+(d.error||"something went wrong"));
     }).catch(()=> toast("Could not reach server"));
   });
 }
@@ -3712,9 +4444,23 @@ function init(){
 function showSetupWizard(status){
   document.getElementById("setup-wizard").style.display = "flex";
   const v = status.values;
-  document.getElementById("sw-library-root").value = v.library_root || "";
-  document.getElementById("sw-rb-enabled").checked = !!v.rekordbox_enabled;
-  document.getElementById("sw-rb-master").value = v.rekordbox_master_db || "";
+  const rootInput = document.getElementById("sw-library-root");
+  const firstRun = !v.library_root;
+  // Suggested library folder = the Windows Music folder, shown as hint AND prefilled.
+  if(v.default_library_root) rootInput.placeholder = v.default_library_root;
+  rootInput.value = v.library_root || v.default_library_root || "";
+  const preview = document.getElementById("sw-library-preview");
+  const updatePreview = ()=>{
+    const base = rootInput.value.trim().replace(/\//g, "\\").replace(/\\+$/, "");
+    preview.textContent = base ? "Downloads will be saved to " + base + "\\audio" : "";
+  };
+  rootInput.addEventListener("input", updatePreview);
+  updatePreview();
+
+  // Rekordbox is optional: on by default only if its database was found in the usual place.
+  document.getElementById("sw-rb-enabled").checked = firstRun ? !!v.rekordbox_detected : !!v.rekordbox_enabled;
+  document.getElementById("sw-rb-master").value = v.rekordbox_master_db || v.rekordbox_detected || "";
+  if(v.spotify_redirect_uri) document.getElementById("sw-redirect-uri").textContent = v.spotify_redirect_uri;
   document.getElementById("sw-sp-id").placeholder = v.spotify_client_id_set ? "•••• already set — leave blank to keep" : "";
   document.getElementById("sw-sp-secret").placeholder = v.spotify_client_secret_set ? "•••• already set — leave blank to keep" : "";
   document.getElementById("sw-slskd-user").placeholder = v.slskd_username_set ? "•••• already set — leave blank to keep" : "";
@@ -3724,17 +4470,20 @@ function showSetupWizard(status){
   toggleMaster();
 
   const problemsEl = document.getElementById("setup-problems");
-  if(status.problems && status.problems.length && status.values.library_root){
-    problemsEl.style.display = "block";
-    problemsEl.innerHTML = status.problems.map(p=>escapeHtml(p)).join("<br>");
+  if(!firstRun && status.problems && status.problems.length){
+    // Returning user whose setup is incomplete (e.g. accounts are now required): say what's missing.
+    showSetupSummary(problemsEl, status);
+    applyFieldErrors("setup-form", "sw", status.field_errors);
   }
 
   document.getElementById("setup-form").addEventListener("submit", async (e)=>{
     e.preventDefault();
     const submitBtn = document.getElementById("sw-submit");
+    if(submitBtn.disabled) return;
     submitBtn.disabled = true; submitBtn.textContent = "Saving…";
+    problemsEl.style.display = "none";
     try{
-      const res = await fetch("/api/setup", {
+      const result = await readApi(await fetch("/api/setup", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
           library_root: document.getElementById("sw-library-root").value,
@@ -3745,27 +4494,44 @@ function showSetupWizard(status){
           slskd_username: document.getElementById("sw-slskd-user").value,
           slskd_password: document.getElementById("sw-slskd-pass").value,
         }),
-      });
-      const result = await res.json();
+      }));
+      applyFieldErrors("setup-form", "sw", result.field_errors);
       if(result.setup_complete){
         document.getElementById("setup-wizard").style.display = "none";
         bootApp();
       } else {
-        problemsEl.style.display = "block";
-        problemsEl.innerHTML = (result.problems||[]).map(p=>escapeHtml(p)).join("<br>") || "Still missing required fields.";
+        showSetupSummary(problemsEl, result);
+        scrollToFirstError("setup-form");
       }
     } catch(err){
       problemsEl.style.display = "block";
-      problemsEl.textContent = "Couldn't reach the backend: " + err.message;
+      problemsEl.textContent = err.status ? "Couldn't save your settings. " + err.message
+                                          : NO_BACKEND_MSG;
     } finally {
       submitBtn.disabled = false; submitBtn.textContent = "Save & continue";
     }
-  }, {once:true});
+  });
 }
 
 function bootApp(){
   init();
   refreshSlskdPanel();
+  // Update notice: a few seconds after start-up so it never delays loading the library.
+  const pill = document.getElementById("pill-update");
+  pill.addEventListener("click", e=>{
+    if(e.target.id === "pill-update-dismiss"){
+      try{ localStorage.setItem("updateDismissed", pill.dataset.latest || ""); }catch(_){}
+      pill.style.display = "none";
+      return;
+    }
+    if(_lastUpdateInfo) openUpdatePanel(_lastUpdateInfo);
+    else if(pill.dataset.url) window.open(pill.dataset.url, "_blank", "noopener");
+  });
+  setTimeout(()=> checkForUpdates(false).then(applyUpdatePill), 4000);
+  document.getElementById("pill-reload").addEventListener("click", ()=> location.reload());
+  checkServerRestart();
+  setInterval(checkServerRestart, 30000);
+  window.addEventListener("focus", checkServerRestart);
   Promise.all([
     loadRealData(),
     fetch("/api/tracks/genres").then(r=>r.json()).then(d=>{
@@ -3798,11 +4564,45 @@ function bootApp(){
   });
 }
 
-/* ---- server-side directory/file browser (wizard Browse buttons) ----
-   A native file picker can't hand JS a real filesystem path (browsers hide
-   it on purpose), but this server already has full local filesystem access
-   -- so just ask it what's on disk instead. */
-const browseState = { targetInput:null, filesOnly:false, currentPath:null };
+/* ---- Browse buttons ----
+   First choice: the real Windows folder/file dialog, opened by the server
+   (/api/pick-path) -- it shows Desktop, Documents, drives, network shortcuts
+   exactly like any Windows app. A browser's own picker can't give JS a real
+   path, so that's not an option. Fallback (not on WSL / dialog unavailable):
+   a small in-page folder browser fed by /api/browse. Everything shown and
+   stored is a Windows path (C:\Users\...), never a WSL one (/mnt/c/...). */
+const browseState = { targetInput:null, filesOnly:false, currentPath:null, currentDisplayPath:null };
+
+function setPickedPath(inputId, value){
+  const input = document.getElementById(inputId);
+  input.value = value;
+  input.dispatchEvent(new Event("input", {bubbles:true}));
+}
+
+async function pickPath(targetInputId, filesOnly, btn){
+  const input = document.getElementById(targetInputId);
+  const label = btn ? btn.textContent : "";
+  if(btn){ btn.disabled = true; btn.textContent = "Waiting for the dialog…"; }
+  try{
+    const res = await fetch("/api/pick-path", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({
+        kind: filesOnly ? "file" : "dir",
+        start: input.value,
+        hint: filesOnly ? "rekordbox" : "",
+        title: filesOnly ? "Choose your Rekordbox database (master.db)" : "Choose the folder for your music library",
+        filter: filesOnly ? "Rekordbox database (master.db)|master.db|All files (*.*)|*.*" : "",
+      }),
+    });
+    if(!res.ok){ openBrowser(targetInputId, filesOnly); return; }   // 501: no native dialog here
+    const d = await res.json();
+    if(d.path) setPickedPath(targetInputId, d.path);
+  }catch(err){
+    openBrowser(targetInputId, filesOnly);
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = label; }
+  }
+}
 
 async function browseTo(path){
   let url = "/api/browse";
@@ -3812,30 +4612,35 @@ async function browseTo(path){
   if(params.length) url += "?"+params.join("&");
 
   let data;
-  try{ data = await fetch(url).then(r=>{ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); }); }
-  catch(err){ alert("Couldn't browse: "+err.message); return; }
+  try{ data = await readApi(await fetch(url)); }
+  catch(err){ toast(err.status ? err.message : NO_BACKEND_MSG); return; }
 
   browseState.currentPath = data.path;
   browseState.currentDisplayPath = data.display_path;
-  document.getElementById("browse-current-path").textContent = data.display_path || "Choose a drive";
+  document.getElementById("browse-current-path").textContent = data.display_path || "This PC";
   document.getElementById("browse-select").style.display = (browseState.filesOnly || !data.path) ? "none" : "";
 
   const list = document.getElementById("browse-list");
   let rows = "";
   if(data.path){
-    rows += `<div class="browse-row" data-nav="${data.parent ? escapeHtml(data.parent) : ''}">⬆ .. (up)</div>`;
+    rows += `<div class="browse-row" data-nav="${data.parent ? escapeHtml(data.parent) : ''}">⬆ Up one level</div>`;
   }
   if(!data.entries.length){
-    rows += `<div class="browse-row empty">(nothing here)</div>`;
+    rows += `<div class="browse-row empty">${browseState.filesOnly ? "No folders or files here" : "No subfolders here — you can still choose this folder"}</div>`;
   } else {
-    rows += data.entries.map(e=>
-      `<div class="browse-row ${e.is_dir?'':'is-file'}" data-${e.is_dir?'nav':'pick'}="${escapeHtml(e.is_dir?e.path:e.display_path)}">${e.is_dir?'📁':'📄'}&nbsp; ${escapeHtml(e.name)}</div>`
-    ).join("");
+    let group = null;
+    data.entries.forEach(e=>{
+      if(e.group && e.group !== group){
+        group = e.group;
+        rows += `<div class="browse-row empty" style="font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;cursor:default;">${escapeHtml(group)}</div>`;
+      }
+      rows += `<div class="browse-row ${e.is_dir?'':'is-file'}" data-${e.is_dir?'nav':'pick'}="${escapeHtml(e.is_dir?e.path:e.display_path)}">${e.is_dir?'📁':'📄'}&nbsp; ${escapeHtml(e.name)}</div>`;
+    });
   }
   list.innerHTML = rows;
   list.querySelectorAll("[data-nav]").forEach(el=> el.addEventListener("click", ()=> browseTo(el.dataset.nav || null)));
   list.querySelectorAll("[data-pick]").forEach(el=> el.addEventListener("click", ()=>{
-    document.getElementById(browseState.targetInput).value = el.dataset.pick;
+    setPickedPath(browseState.targetInput, el.dataset.pick);
     document.getElementById("browse-modal").style.display = "none";
   }));
 }
@@ -3850,15 +4655,15 @@ function openBrowser(targetInputId, filesOnly){
 
 document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-browse-dir]").forEach(btn=>
-    btn.addEventListener("click", ()=> openBrowser(btn.dataset.browseDir, false)));
+    btn.addEventListener("click", ()=> pickPath(btn.dataset.browseDir, false, btn)));
   document.querySelectorAll("[data-browse-file]").forEach(btn=>
-    btn.addEventListener("click", ()=> openBrowser(btn.dataset.browseFile, true)));
+    btn.addEventListener("click", ()=> pickPath(btn.dataset.browseFile, true, btn)));
   document.getElementById("browse-cancel").addEventListener("click", ()=>{
     document.getElementById("browse-modal").style.display = "none";
   });
   document.getElementById("browse-select").addEventListener("click", ()=>{
     if(browseState.currentDisplayPath){
-      document.getElementById(browseState.targetInput).value = browseState.currentDisplayPath;
+      setPickedPath(browseState.targetInput, browseState.currentDisplayPath);
     }
     document.getElementById("browse-modal").style.display = "none";
   });
@@ -3867,9 +4672,9 @@ document.addEventListener("DOMContentLoaded", () => {
 document.addEventListener("DOMContentLoaded", async () => {
   let status;
   try{
-    status = await fetch("/api/setup").then(r=>r.json());
+    status = await readApi(await fetch("/api/setup"));
   } catch(err){
-    alert("Couldn't reach the backend at all — is `uvicorn app:app` running?\n" + err.message);
+    alert(err.status ? err.message : NO_BACKEND_MSG);
     return;
   }
   if(!status.setup_complete){ showSetupWizard(status); return; }
@@ -3890,6 +4695,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     </div>
     <div style="padding:8px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;">
       <span id="pp-page-label" style="font-size:12px;color:var(--text-dim);flex:1;"></span>
+      <select id="pp-sort" title="Sort playlists" style="font-size:12px;">
+        <option value="spotify">Spotify order</option>
+        <option value="name">Name A–Z</option>
+        <option value="tracks">Most tracks</option>
+        <option value="mine">My playlists first</option>
+      </select>
       <button id="pp-prev"    class="btn btn-sm" style="background:var(--accent-purple-dim);border-color:var(--accent-purple);color:var(--accent-purple);padding:2px 10px;" title="Previous page">‹</button>
       <button id="pp-next"    class="btn btn-sm" style="background:var(--accent-purple-dim);border-color:var(--accent-purple);color:var(--accent-purple);padding:2px 10px;" title="Next page">›</button>
       <button id="pp-refresh" class="btn btn-sm btn-ghost" style="padding:2px 8px;margin-left:4px;" title="Re-fetch from Spotify">↻</button>

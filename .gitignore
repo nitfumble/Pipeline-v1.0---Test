@@ -26,3 +26,4 @@ config.json
 *.flac
 *.aiff
 installer/output/
+.stacks-asset

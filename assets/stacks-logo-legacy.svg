@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <!-- Original 3-bar STACKS logo (topbar .brand-mark until Nov 2026). Uses the page's CSS
+       variables when inlined in web/index.html; the fallbacks are the dark-theme values. -->
+  <rect x="3" y="4" width="18" height="3" rx=".5" stroke="var(--accent-signal, #B8FF3D)" stroke-width="1.5"/>
+  <rect x="3" y="10.5" width="18" height="3" rx=".5" stroke="var(--text-primary, #E8E8E8)" stroke-width="1.5"/>
+  <rect x="3" y="17" width="18" height="3" rx=".5" stroke="var(--text-primary, #E8E8E8)" stroke-width="1.5" opacity=".5"/>
+</svg>

@@ -44,13 +44,30 @@ if auth_manager.is_token_expired(token_info):
 
 client = sp.Spotify(auth=token_info["access_token"])
 
-out, offset = {}, 0
+try:
+    me = (client.current_user() or {}).get("id")
+except Exception:
+    me = None
+
+# Spotify lists them in the user's library order (usually newest made/followed first).
+# pos keeps that order for the picker's "Spotify order" sort; Spotify has no created-at.
+out, offset, pos = {}, 0, 0
 while True:
     page = client.current_user_playlists(limit=50, offset=offset)
     for p in (page.get("items") or []):
-        out[p["name"]] = p["id"]
+        if not p or p["name"] in out:
+            continue
+        counts = p.get("tracks") or p.get("items") or {}      # renamed "items" in Spotify's 2026 API
+        out[p["name"]] = {
+            "name":   p["name"],
+            "id":     p["id"],
+            "pos":    pos,
+            "tracks": counts.get("total") if isinstance(counts, dict) else None,
+            "mine":   bool(me) and (p.get("owner") or {}).get("id") == me,
+        }
+        pos += 1
     if not page.get("next"):
         break
     offset += 50
 
-print(json.dumps([{"name": n, "id": i} for n, i in out.items()]))
+print(json.dumps(list(out.values())))

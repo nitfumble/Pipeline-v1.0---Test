@@ -20,4 +20,7 @@ PORT=8000
     sleep 0.5
   done ) &
 
-exec uvicorn app:app --host 0.0.0.0 --port "${PORT}"
+# 127.0.0.1, not 0.0.0.0: the UI can write config/secrets and has no login, so it must
+# not be reachable from other machines (e.g. when WSL runs in mirrored-network mode).
+# WSL's localhost forwarding still lets the Windows browser reach it.
+exec uvicorn app:app --host 127.0.0.1 --port "${PORT}"

@@ -22,7 +22,7 @@ MANUAL_PARAMS = True  → read sweep table, set params below
 MANUAL_PARAMS = False → auto-selected by weighted quality score
 
 Run AFTER pipeline_01_embed.py.
-Run BEFORE pipeline_03_rb_tag.py.
+Run BEFORE pipeline_03_tag.py.
 
 Path note: playlists are written with Windows-style paths (E:\\...)
 for Rekordbox compatibility, even when running in WSL.
@@ -45,7 +45,7 @@ import logging
 
 # Canonical path handling + atomic writes — single source of truth (dj_paths.py)
 from dj_paths import to_win, to_path, atomic_write_json
-from config import load
+from config import load, resolve_model_dir
 
 _parser = argparse.ArgumentParser(description="DJ Pipeline — Cluster & generate playlists")
 _parser.add_argument("--manual-params",action="store_true", help="Use MANUAL_* params instead of auto")
@@ -68,9 +68,7 @@ LOG_DIR   = cfg.paths.logs
 # (pipe02 reads the DB and writes playlists only — it never touches the ledger)
 
 # Essentia label file lives with the models: configured dir, else repo-bundled.
-_cfg_models = to_path(cfg.embed.model_dir) if cfg.embed.model_dir else None
-TRAINED_DIR = _cfg_models if (_cfg_models and _cfg_models.exists()) \
-              else (Path(__file__).resolve().parent / "models")
+TRAINED_DIR = resolve_model_dir(cfg.embed.model_dir)
 
 PLAYLIST_DIR       = cfg.paths.playlists / "clusters"
 NOISE_PLAYLIST_DIR = cfg.paths.playlists / "clusters_noise"
@@ -178,8 +176,15 @@ def _load_features(db_path: Path, maest_n: int) -> list[dict]:
     conn.close()
 
     records = []
+    no_file = 0
     for row in rows:
         path, bpm, genre, agg, relaxed, sad, mood_party, emb_blob, gs_blob = row
+        # A DB row whose file is gone has nothing to play: it used to be clustered
+        # anyway (11% of the "library" in the 10 Oct run) and then dropped when the
+        # playlists were written, leaving ghosts in clusters.json / tags.json.
+        if not to_path(path).exists():
+            no_file += 1
+            continue
         emb = _decode(emb_blob)
         gs  = _decode(gs_blob)
         if emb is None or gs is None:    continue
@@ -199,6 +204,8 @@ def _load_features(db_path: Path, maest_n: int) -> list[dict]:
             "emb": emb,
             "gs":  gs,
         })
+    if no_file:
+        print(f"  Skipped {no_file} DB rows whose audio file is missing (run pipeline_01 to repair or report them)")
     return records
 
 
@@ -322,6 +329,7 @@ reducer = umap.UMAP(
     n_components = UMAP_N_COMPONENTS,
     metric       = UMAP_METRIC,
     random_state = UMAP_RANDOM_STATE,
+    n_jobs       = 1,          # random_state forces 1 job anyway; saying so silences umap's warning
     low_memory   = False,
     verbose      = True,
 )
@@ -361,6 +369,10 @@ def _cluster_stats(labels, df, X_umap, bpm_arr):
     sizes = np.array(sizes)
     pct_in_target = float(((sizes >= TARGET_MIN) & (sizes <= TARGET_MAX)).mean()) \
                     if len(sizes) > 0 else 0.0
+    # Share of the clustered TRACKS sitting in oversized clusters (> 2x the target
+    # max). pct_in_target counts clusters, so a single 779-track blob barely hurt it.
+    big_frac = float(sizes[sizes > 2 * TARGET_MAX].sum() / sizes.sum()) \
+               if len(sizes) > 0 and sizes.sum() > 0 else 0.0
 
     sil = 0.0
     if n_valid > 100 and n_clusters > 1:
@@ -377,6 +389,7 @@ def _cluster_stats(labels, df, X_umap, bpm_arr):
         "n_clusters":    n_clusters,
         "noise_pct":     noise_pct,
         "pct_in_target": pct_in_target,
+        "big_frac":      big_frac,
         "genre_purity":  float(np.median(genre_purities)) if genre_purities else 0.0,
         "bpm_std":       float(np.median(bpm_stds))       if bpm_stds       else 999.0,
         "silhouette":    sil,
@@ -392,17 +405,22 @@ def _quality_score(s):
     purity_score = s["genre_purity"]
     bpm_score    = max(0.0, 1.0 - s["bpm_std"] / 20.0)
     sil_score    = max(0.0, min(1.0, (s["silhouette"] + 1) / 2))
+    # Oversized clusters are useless as playlists: charge the target-range weight
+    # in proportion to the share of tracks they swallow (0 when stats predate this field).
+    size_penalty = SCORE_W["target_range"] * s.get("big_frac", 0.0)
     return (
         SCORE_W["noise"]        * noise_score  +
         SCORE_W["target_range"] * target_score +
         SCORE_W["genre_purity"] * purity_score +
         SCORE_W["bpm_cohesion"] * bpm_score    +
-        SCORE_W["silhouette"]   * sil_score
+        SCORE_W["silhouette"]   * sil_score    -
+        size_penalty
     )
 
 
 results = []
-total = len(SWEEP_MIN_CLUSTER_SIZE) * len(SWEEP_MIN_SAMPLES) * len(SWEEP_CLUSTER_SELECTION)
+total = sum(1 for _mcs in SWEEP_MIN_CLUSTER_SIZE for _ms in SWEEP_MIN_SAMPLES
+            for _csm in SWEEP_CLUSTER_SELECTION if _ms < _mcs)    # combos with ms >= mcs are skipped
 done    = 0
 
 if not _args.skip_sweep:
@@ -681,7 +699,7 @@ from datetime import datetime as _dt
 print("\n── Writing clusters.json (2D layout for web map) ──")
 X_2d = umap.UMAP(
     n_neighbors=UMAP_N_NEIGHBORS, min_dist=0.1, n_components=2,
-    metric=UMAP_METRIC, random_state=UMAP_RANDOM_STATE,
+    metric=UMAP_METRIC, random_state=UMAP_RANDOM_STATE, n_jobs=1,
 ).fit_transform(combined)
 
 def _normalise_2d(pts, w=960, h=600, pad=20):
@@ -719,6 +737,26 @@ CLUSTERS_JSON.parent.mkdir(parents=True, exist_ok=True)
 atomic_write_json(CLUSTERS_JSON, _clusters_payload)
 print(f"  ✓ {CLUSTERS_JSON}  ({len(df)} tracks, {_clusters_payload['n_clusters']} clusters)")
 
+# ── 5a.55: umap_3d.json — 3D layout for the Library Map's 3D view ──────────────
+# Same settings as the default 2D layout, one more dimension. Centred on the origin and
+# scaled so the furthest track sits at distance 1 (the viewer rotates around the origin).
+print("\n── Computing 3D UMAP layout for the map's 3D view ──")
+try:
+    _X3 = umap.UMAP(
+        n_neighbors=UMAP_N_NEIGHBORS, min_dist=0.1, n_components=3,
+        metric=UMAP_METRIC, random_state=UMAP_RANDOM_STATE, n_jobs=1,
+    ).fit_transform(combined)
+    _X3 = _X3 - _X3.mean(axis=0)
+    _X3 = _X3 / (float(np.sqrt((_X3 ** 2).sum(axis=1)).max()) or 1.0)
+    atomic_write_json(NEW_ROOT / "db" / "umap_3d.json", {
+        "generated": _dt.now().isoformat(timespec="seconds"),
+        "paths":     [str(p) for p in df["path"].values],
+        "coords":    [[round(float(v), 4) for v in row] for row in _X3],
+    })
+    print(f"  ✓ {NEW_ROOT / 'db' / 'umap_3d.json'}")
+except Exception as _e3:
+    print(f"  ✗ 3D layout skipped: {_e3}")
+
 # ── 5a.6: umap_projections.json — pre-computed 2D UMAP for map viewer parameter sweep ──
 print("\n── Computing 2D UMAP projection grid for map viewer ──")
 _PROJ_N = [10, 15, 30]
@@ -738,7 +776,7 @@ for _pn in _PROJ_N:
         try:
             _pts = umap.UMAP(
                 n_neighbors=_pn, min_dist=_pd, n_components=2,
-                metric=UMAP_METRIC, random_state=UMAP_RANDOM_STATE,
+                metric=UMAP_METRIC, random_state=UMAP_RANDOM_STATE, n_jobs=1,
             ).fit_transform(combined)
             _pnx, _pny = _normalise_2d(_pts)
             _proj_data[_key] = [[round(float(_pnx[i]), 1), round(float(_pny[i]), 1)] for i in range(len(df))]
@@ -1037,4 +1075,4 @@ if not _args.skip_viz:
         print(f"  Visualisation error: {e}")
 
 print("\n✓ Pipeline 02 complete.")
-print("  Next: pipeline_03_rb_tag.py")
+print("  Next: pipeline_03_tag.py")

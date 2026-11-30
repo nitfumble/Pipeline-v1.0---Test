@@ -20,8 +20,19 @@ Stages:
                   c) Not scanned anywhere → full Essentia model stack
                 Commits every COMMIT_EVERY tracks. Errors logged.
 
+  2b Re-score — tracks scored by older code (tracks.features_version < 2) get
+                effnet + heads re-run on 16 kHz audio. MAEST genre scores are
+                kept (they were always right). One-time, ~4-5 s per track;
+                progress is saved as it goes, so stopping is safe.
+
   3  Ledger   — confirm all new DB paths have a SPOT ledger entry.
                 Non-Spotify tracks get a minimal seed entry.
+
+FEATURES VERSION 2 (see vibe.py):
+  effnet gets 16 kHz audio (it was fed 44.1 kHz, i.e. heard every track ~2.8x
+  slower), each head's column is picked by class NAME from its .json (aggressive,
+  happy, acoustic and party used to be stored inverted), and mean + 90th
+  percentile over frames are stored.
 
 JOIN KEY: file path. No Spotify IDs anywhere in this file.
 
@@ -30,16 +41,15 @@ DUAL DB:
   OLD_DB = E:/Music/db/music.db          — kept in sync for legacy tools
   Both receive identical writes for any new or updated track.
 
-MODELS (all in TRAINED_DIR):
+MODELS (all in TRAINED_DIR, all expect 16 kHz input):
   discogs-effnet-bs64-1.pb              backbone embeddings (n_frames × 1280)
   discogs-maest-30s-pw-519l-2.pb        genre classification (3 × 30s windows)
   voice_instrumental-discogs-effnet-1   vocals probability
   danceability-discogs-effnet-1         danceability score
-  mood_party-discogs-effnet-1           party score
-  timbre-discogs-effnet-1               timbre score
-  mood_aggressive/happy/relaxed/        binary mood models
-    sad/acoustic/party
-  mtg_jamendo_moodtheme                 multi-label mood/theme (blob)
+  timbre-discogs-effnet-1               timbre score (bright)
+  mood_aggressive/happy/relaxed/        binary mood models (positive class;
+    sad/acoustic/party                    party_score = mood_party since v2)
+  mtg_jamendo_moodtheme                 multi-label mood/theme (blob, mean + p90)
   mtg_jamendo_instrument                multi-label instrument (blob)
 """
 
@@ -57,8 +67,9 @@ from mutagen.easyid3 import EasyID3
 from mutagen.id3 import ID3NoHeaderError
 
 # Canonical path handling — single source of truth (see dj_paths.py)
-from dj_paths import to_key as _norm, to_path, to_win, atomic_write_json
-from config import load
+from dj_paths import to_key as _norm, to_path, to_win, atomic_write_json, db_relink_track
+from config import load, resolve_model_dir
+from vibe import FEATURES_VERSION, V2_TRACK_COLUMNS, V2_META_COLUMNS
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 import essentia.standard as es
@@ -76,6 +87,13 @@ _parser.add_argument("--commit-every", type=int, default=10, help="Commit to DB 
 _parser.add_argument("--debug", nargs="?", const=1, default=None, type=int, metavar="N", help="Process N tracks only (default: 1)")
 _parser.add_argument("--workers", type=int, default=None, metavar="N", help="Stage-1 workers (default: config or cpu-4)")
 _parser.add_argument("--no-interactive", action="store_true")
+_parser.add_argument("--no-relink", action="store_true",
+                     help="Skip the DB path reconcile (rows whose file moved / changed extension)")
+_parser.add_argument("--relink-dry-run", action="store_true",
+                     help="Report what the DB path reconcile would change, change nothing")
+_parser.add_argument("--rescore-limit", type=int, default=None, metavar="N",
+                     help="Re-score at most N tracks with old model scores this run "
+                          "(default: all; 0 = skip re-scoring)")
 _args = _parser.parse_args()
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -94,27 +112,28 @@ BIN_DIR     = cfg.paths.bin
 BIN_DIR.mkdir(parents=True, exist_ok=True)
 
 # Essentia models: configured dir, else the repo-bundled models/ (shipped via git).
-_cfg_models = to_path(cfg.embed.model_dir) if cfg.embed.model_dir else None
-TRAINED_DIR = _cfg_models if (_cfg_models and _cfg_models.exists()) \
-              else (Path(__file__).resolve().parent / "models")
+TRAINED_DIR = resolve_model_dir(cfg.embed.model_dir)
 
 COMMIT_EVERY = _args.commit_every
 MAX_WORKERS  = _args.workers or (cfg.embed.workers or max(1, os.cpu_count() - 4))
 DEBUG_LIMIT  = _args.debug
 
 AUDIO_EXTS   = {f".{e.lower().lstrip('.')}" for e in cfg.download.accepted_formats}
-AUDIO_SR     = 44100
-MAEST_SR     = 16000
+AUDIO_SR     = 44100          # BPM/key extractors (Stage 1) are built for 44.1 kHz
+MODEL_SR     = 16000          # every Essentia TF model here (effnet, heads, MAEST)
+MAEST_SR     = MODEL_SR
 MAEST_RUNS   = 3
 BPM_MIN      = 70
 BPM_MAX      = 180
+RESCORE_S_PER_TRACK = 4.5     # measured: effnet + heads on 16 kHz, one CPU track
 
+# mood_party used to be loaded twice (as "party" too) and party_score read its
+# "non_party" column; party_score is now the same positive score as mood_party.
 MODEL_FILES = {
     "effnet":          "discogs-effnet-bs64-1.pb",
     "maest":           "discogs-maest-30s-pw-519l-2.pb",
     "vocals":          "voice_instrumental-discogs-effnet-1.pb",
     "danceability":    "danceability-discogs-effnet-1.pb",
-    "party":           "mood_party-discogs-effnet-1.pb",
     "timbre":          "timbre-discogs-effnet-1.pb",
     "moodtheme":       "mtg_jamendo_moodtheme-discogs-effnet-1.pb",
     "instrument":      "mtg_jamendo_instrument-discogs-effnet-1.pb",
@@ -131,6 +150,28 @@ LABEL_FILES = {
     "instrument": "mtg_jamendo_instrument-discogs-effnet-1.json",
     "moodtheme":  "mtg_jamendo_moodtheme-discogs-effnet-1.json",
 }
+
+# Binary effnet heads: model key -> (class whose probability we store, mean
+# column, p90 column). The column index is looked up by this NAME in the model's
+# .json -- class order differs per model (aggressive/happy/acoustic list the
+# positive class first, party/relaxed/sad second), which is how four columns
+# ended up inverted when the index was hard-coded.
+HEADS = {
+    "danceability":    ("danceable",  "danceability",    "danceability_p90"),
+    "mood_party":      ("party",      "mood_party",      "mood_party_p90"),
+    "mood_aggressive": ("aggressive", "mood_aggressive", "mood_aggressive_p90"),
+    "mood_happy":      ("happy",      "mood_happy",      "mood_happy_p90"),
+    "mood_relaxed":    ("relaxed",    "mood_relaxed",    "mood_relaxed_p90"),
+    "mood_sad":        ("sad",        "mood_sad",        "mood_sad_p90"),
+    "mood_acoustic":   ("acoustic",   "mood_acoustic",   "mood_acoustic_p90"),
+    "vocals":          ("voice",      "vocals_prob",     "vocals_p90"),
+    "timbre":          ("bright",     "timbre",          None),
+}
+# timbre ships without a .json; this is its published class order (index 0 is
+# what the old code stored).
+HEAD_CLASS_FALLBACK = {"timbre": ["bright", "dark"]}
+# Without these a re-score can't produce a vibe, so it isn't attempted.
+CORE_HEADS = ("mood_party", "mood_aggressive")
 
 # ── Init ──────────────────────────────────────────────────────────────────────
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -198,8 +239,6 @@ CREATE TABLE IF NOT EXISTS tracks (
     sample_rate       INTEGER,
     channels          INTEGER,
     rating            REAL CHECK (rating >= 0 AND rating <= 5),
-    sp_energy         REAL,
-    sp_danceability   REAL,
     sp_playcount      INTEGER DEFAULT 0,
     sp_playlist_keys  TEXT,
     status            TEXT CHECK (status IN ('keep','delete')),
@@ -239,6 +278,15 @@ def _open_db(path: Path) -> sqlite3.Connection:
                 "mood_sad", "mood_acoustic", "mood_party"]:
         if col not in existing:
             conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} REAL")
+    # Features v2 columns. features_version stays NULL on old rows: that is what
+    # marks them for the automatic re-score (Stage 2b).
+    for col, typ in V2_TRACK_COLUMNS.items():
+        if col not in existing:
+            conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {typ}")
+    existing_m = {r[1] for r in conn.execute("PRAGMA table_info(track_metadata)").fetchall()}
+    for col, typ in V2_META_COLUMNS.items():
+        if col not in existing_m:
+            conn.execute(f"ALTER TABLE track_metadata ADD COLUMN {col} {typ}")
     conn.commit()
     return conn
 
@@ -294,7 +342,7 @@ def _seed_entry(path_str, artist, title, source, dur_ms=None, size_bytes=None) -
 #%% Stage 1: Register — BPM, key, metadata for unregistered tracks
 # ══════════════════════════════════════════════════════════════════════════════
 """
-Walk NEW_AUDIO always. Walk OLD_AUDIO if CHECK_OLD=True.
+Walk the library audio dir (paths.audio). First, Stage 1.0 repairs DB rows whose file moved.
 For each file not yet in either DB:
   - Extract metadata (duration, bitrate, sample rate, channels, size, ID3 tags)
   - Extract BPM (70-180 range) and key in parallel via ProcessPoolExecutor
@@ -304,6 +352,83 @@ print("\n── Stage 1: Register ──")
 
 conn_new = _open_db(NEW_DB)
 conn_old = conn_new          # single-library v1.0: one DB. Alias keeps dual-write helpers working.
+
+
+# ── Stage 1.0: DB path reconcile ──────────────────────────────────────────────
+def _reconcile_db_paths(conn, dry_run: bool = False) -> dict:
+    """Repair `tracks` rows whose file is no longer at the stored path.
+
+    Two ways a file leaves its path while its song stays: an upgrade replaced
+    `x.mp3` with `x.flac` (sp2slsk used to update only the ledger), or the file
+    lives in another library folder. For each row with no file, look for a file
+    with the same name (ignoring extension and punctuation):
+      * that file already has its own row  -> the old row is a stale duplicate: delete it
+      * that file has no row               -> re-point the row (embeddings stay attached)
+      * no such file anywhere              -> leave the row, report it (Stage 3 and the
+                                              clustering stage ignore rows without a file)
+    """
+    import re, unicodedata
+    stats = {"missing": 0, "moved": 0, "merged": 0, "absent": 0}
+    rows = [r[0] for r in conn.execute("SELECT path FROM tracks").fetchall()]
+    missing = [p for p in rows if not to_path(p).exists()]
+    stats["missing"] = len(missing)
+    if not missing:
+        return stats
+
+    def _key(stem: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", unicodedata.normalize("NFKD", stem).lower())
+
+    # Where a replacement might be: the audio dir plus wherever the missing rows used to live.
+    search_dirs = {NEW_AUDIO} | {to_path(p).parent for p in missing}
+    index: dict = {}
+    for d in search_dirs:
+        if not d.exists():
+            continue
+        for f in d.iterdir():
+            if f.is_file() and f.suffix.lower() in AUDIO_EXTS:
+                index.setdefault(_key(f.stem), []).append(f)
+    ext_rank = {".flac": 0, ".wav": 1, ".aiff": 2, ".mp3": 3}
+
+    plan = []
+    for p in missing:
+        old = to_path(p)
+        cands = [f for f in index.get(_key(old.stem), []) if f != old]
+        if not cands:
+            stats["absent"] += 1
+            logging.info(f"DB row without file (no replacement found): {p}")
+            continue
+        cands.sort(key=lambda f: (f.parent != old.parent, ext_rank.get(f.suffix.lower(), 9)))
+        plan.append((p, cands[0]))
+
+    registered = set(rows)
+    for p, new in plan:
+        stats["merged" if str(new) in registered else "moved"] += 1
+
+    if dry_run:
+        for p, new in plan[:15]:
+            print(f"    would re-point  {Path(p).name}  ->  {new.name}")
+        return stats
+
+    if plan:
+        bdir = NEW_ROOT / "backups" / "music_db"
+        bdir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(str(NEW_DB), str(bdir / f"{NEW_DB.stem}_pre_relink_{datetime.now():%Y%m%d_%H%M%S}.db"))
+        with conn:
+            for p, new in plan:
+                db_relink_track(conn, p, new)
+    return stats
+
+
+if _args.no_relink:
+    print("\n── Stage 1.0: DB path reconcile ── skipped (--no-relink)")
+else:
+    print("\n── Stage 1.0: DB path reconcile ──")
+    _rc = _reconcile_db_paths(conn_new, dry_run=_args.relink_dry_run)
+    print(f"  DB rows without a file:  {_rc['missing']}")
+    print(f"    re-pointed to the new file (e.g. .mp3 -> .flac):  {_rc['moved']}")
+    print(f"    stale duplicates removed (file already has a row): {_rc['merged']}")
+    print(f"    no file anywhere (left in place, ignored downstream): {_rc['absent']}"
+          + ("   [dry run - nothing changed]" if _args.relink_dry_run else ""))
 
 # Registered paths (single DB)
 reg_new = {r[0] for r in conn_new.execute("SELECT path FROM tracks").fetchall()}
@@ -347,11 +472,6 @@ for _db_path, _root in [(NEW_DB, NEW_ROOT)]:   # OLD_DB is read-only legacy — 
     for _f in _old[:-10]:
         _f.unlink()
 
-def _safe_float(v):
-    try:    return float(v)
-    except: return None
-
-
 def _extract_meta(path: Path) -> dict:
     """
     CPU-bound worker — no shared state, no DB access.
@@ -380,14 +500,12 @@ def _extract_meta(path: Path) -> dict:
     r["size"] = path.stat().st_size / (1024 * 1024)
 
     # ID3 tags
-    r.update(artist=None, title=None, sp_energy=None, sp_danceability=None)
+    r.update(artist=None, title=None)
     if path.suffix.lower() == ".mp3":
         try:
             tags             = EasyID3(path)
             r["artist"]      = ", ".join(tags.get("artist", [])) or None
             r["title"]       = " ".join(tags.get("title",  [])) or None
-            r["sp_energy"]   = _safe_float((tags.get("composer", [None])[0]))
-            r["sp_danceability"] = _safe_float((tags.get("album", [None])[0]))
         except Exception:
             pass
 
@@ -475,7 +593,7 @@ if new_files:
     insert_cols = [
         "path", "filename", "extension", "artist", "title",
         "bpm", "key", "duration", "duration_time", "size",
-        "bitrate", "sample_rate", "channels", "sp_energy", "sp_danceability",
+        "bitrate", "sample_rate", "channels",
         "date_added",
     ]
     for r in track_rows:
@@ -509,7 +627,6 @@ MODEL_OUTPUTS = {
     # Binary classification — single label, softmax
     "vocals":          "model/Softmax",
     "danceability":    "model/Softmax",
-    "party":           "model/Softmax",
     "timbre":          "model/Softmax",
     "mood_aggressive": "model/Softmax",
     "mood_happy":      "model/Softmax",
@@ -538,7 +655,7 @@ if conn_old is not conn_new:
         SELECT LOWER(t.filename),
                t.bpm, t.key, t.vocals_prob, t.danceability, t.party_score, t.timbre,
                t.mood_aggressive, t.mood_happy, t.mood_relaxed, t.mood_sad,
-               t.mood_acoustic, t.mood_party, t.sp_energy, t.sp_danceability,
+               t.mood_acoustic, t.mood_party,
                t.genre, t.rating,
                tm.genre_scores, tm.embeddings, tm.moodtheme, tm.instrument
         FROM tracks t
@@ -546,8 +663,8 @@ if conn_old is not conn_new:
         WHERE tm.embeddings IS NOT NULL
     """).fetchall():
         fname = row[0]
-        old_feats_by_fname[fname] = row[1:17]   # scalar features
-        old_meta_by_fname[fname]  = row[17:]    # blobs
+        old_feats_by_fname[fname] = row[1:15]   # scalar features
+        old_meta_by_fname[fname]  = row[15:]    # blobs
 
 # Sort new audio into buckets
 new_audio_files = [
@@ -572,6 +689,27 @@ print(f"  New audio files:      {len(new_audio_files)}")
 print(f"  Already in new DB:    {len(scanned_new)}")
 print(f"  Scan fresh:           {len(to_scan)}")
 
+# Tracks whose scores come from older embed code (features_version < current):
+# re-scored in Stage 2b. Rows without a file can't be re-scored; they're left as
+# they are (and stay excluded from vibe tags).
+_outdated = [
+    r[0] for r in conn_new.execute(
+        "SELECT t.path FROM tracks t JOIN track_metadata tm ON t.path = tm.track_path "
+        "WHERE tm.embeddings IS NOT NULL AND COALESCE(t.features_version, 0) < ? "
+        "ORDER BY t.date_added DESC, t.path", (FEATURES_VERSION,)
+    ).fetchall()
+]
+to_rescore = [p for p in _outdated if to_path(p).exists()]   # DB path strings (the row key)
+_rescore_no_file = len(_outdated) - len(to_rescore)
+_rescore_total = len(to_rescore)
+if _args.rescore_limit is not None:
+    to_rescore = to_rescore[:max(0, _args.rescore_limit)]
+if DEBUG_LIMIT:
+    to_rescore = to_rescore[:DEBUG_LIMIT]
+print(f"  Re-score (old model scores): {_rescore_total}"
+      + (f"  (this run: {len(to_rescore)})" if len(to_rescore) != _rescore_total else "")
+      + (f"  [{_rescore_no_file} more have no file]" if _rescore_no_file else ""))
+
 
 # ── Migrate from old DB ───────────────────────────────────────────────────────
 if to_migrate:
@@ -581,7 +719,7 @@ if to_migrate:
     scalar_cols = [
         "bpm", "key", "vocals_prob", "danceability", "party_score", "timbre",
         "mood_aggressive", "mood_happy", "mood_relaxed", "mood_sad",
-        "mood_acoustic", "mood_party", "sp_energy", "sp_danceability",
+        "mood_acoustic", "mood_party",
         "genre", "rating",
     ]
 
@@ -614,26 +752,31 @@ if to_migrate:
 
 
 # ── Load models ───────────────────────────────────────────────────────────────
-if to_scan:
-    labels = {}
-    for key, fname in LABEL_FILES.items():
-        fpath = TRAINED_DIR / fname
-        labels[key] = json.load(open(fpath))["classes"] if fpath.exists() else []
-    maest_classes = labels.get("maest", [])
+EFFNET = MAEST = None
+DS: dict = {}          # model key -> TensorflowPredict2D
+HEAD_COL: dict = {}    # binary head key -> column index of its HEADS class
+maest_classes: list = []
 
+
+def _load_models(need_maest: bool):
+    """Load effnet + downstream heads, and MAEST only when there are fresh scans
+    (a re-score keeps the stored genre scores)."""
+    global EFFNET, MAEST, maest_classes
     print("\n  Loading models...")
+    _mj = TRAINED_DIR / LABEL_FILES["maest"]
+    maest_classes = json.loads(_mj.read_text(encoding="utf-8"))["classes"] if _mj.exists() else []
 
     EFFNET = TensorflowPredictEffnetDiscogs(
         graphFilename=str(TRAINED_DIR / MODEL_FILES["effnet"]),
         output="PartitionedCall:1",
     ) if "effnet" not in missing else None
 
-    MAEST = TensorflowPredictMAEST(
-        graphFilename=str(TRAINED_DIR / MODEL_FILES["maest"]),
-        output="PartitionedCall/Identity_13",
-    ) if "maest" not in missing else None
+    if need_maest:
+        MAEST = TensorflowPredictMAEST(
+            graphFilename=str(TRAINED_DIR / MODEL_FILES["maest"]),
+            output="PartitionedCall/Identity_13",
+        ) if "maest" not in missing else None
 
-    DS = {}
     for key in MODEL_OUTPUTS:
         if key not in missing:
             try:
@@ -653,70 +796,105 @@ if to_scan:
                 except RuntimeError as e2:
                     print(f"  ✗ {key} FAILED: {e2}")
 
-    # for key in MODEL_OUTPUTS:
-    #     if key not in missing:
-    #         DS[key] = TensorflowPredict2D(
-    #             graphFilename=str(TRAINED_DIR / MODEL_FILES[key]),
-    #             output=MODEL_OUTPUTS[key],
-    #         )
+    # Which output column holds the class we store -- by name, never by position.
+    for key, (cls_name, _col, _p90) in HEADS.items():
+        if key not in DS:
+            continue
+        classes = None
+        jf = TRAINED_DIR / MODEL_FILES[key].replace(".pb", ".json")
+        if jf.exists():
+            try:
+                classes = json.loads(jf.read_text(encoding="utf-8"))["classes"]
+            except (OSError, ValueError, KeyError):
+                classes = None
+        classes = classes or HEAD_CLASS_FALLBACK.get(key)
+        if not classes or cls_name not in classes:
+            print(f"  ✗ {key}: can't tell which output is '{cls_name}' (no class list) — not used")
+            del DS[key]
+            continue
+        HEAD_COL[key] = classes.index(cls_name)
 
     print(f"  Loaded {len(DS)} downstream models.")
 
-    def _genre_scores(audio_16k):
-        """Run MAEST on up to MAEST_RUNS × 30s windows, average results."""
-        if MAEST is None:
-            return None
-        W = 30 * MAEST_SR
-        L = len(audio_16k)
-        if L < W:
-            return None
-        if L >= MAEST_RUNS * W:
-            segs = [
-                audio_16k[
-                    int(L * k / (MAEST_RUNS + 1)) - W // 2:
-                    int(L * k / (MAEST_RUNS + 1)) - W // 2 + W
-                ]
-                for k in range(1, MAEST_RUNS + 1)
+
+def _genre_scores(audio_16k):
+    """Run MAEST on up to MAEST_RUNS × 30s windows, average results."""
+    if MAEST is None:
+        return None
+    W = 30 * MAEST_SR
+    L = len(audio_16k)
+    if L < W:
+        return None
+    if L >= MAEST_RUNS * W:
+        segs = [
+            audio_16k[
+                int(L * k / (MAEST_RUNS + 1)) - W // 2:
+                int(L * k / (MAEST_RUNS + 1)) - W // 2 + W
             ]
-            preds = np.stack([MAEST(s) for s in segs])
-        else:
-            preds = MAEST(audio_16k[:W])[np.newaxis]
-        return preds.mean(axis=0).squeeze().astype(np.float32)
+            for k in range(1, MAEST_RUNS + 1)
+        ]
+        preds = np.stack([MAEST(s) for s in segs])
+    else:
+        preds = MAEST(audio_16k[:W])[np.newaxis]
+    return preds.mean(axis=0).squeeze().astype(np.float32)
 
-    def _downstream(emb):
-        """Run all downstream models on effnet embeddings."""
-        out = {}
-        # Binary mood models — positive class probability averaged across frames
-        for k in ["mood_aggressive", "mood_happy", "mood_relaxed",
-                  "mood_sad", "mood_acoustic", "mood_party"]:
-            if k in DS:
-                try:    out[k] = float(DS[k](emb)[:, 1].mean())
-                except: out[k] = None
-        # Vocals
-        if "vocals" in DS:
-            try:    out["vocals_prob"] = float(DS["vocals"](emb)[:, 1].mean())
-            except: out["vocals_prob"] = None
-        # Scalar feature models
-        for k, col in [("danceability", "danceability"),
-                       ("party", "party_score"),
-                       ("timbre", "timbre")]:
-            if k in DS:
-                try:    out[col] = float(DS[k](emb)[:, 0].mean())
-                except: out[col] = None
-        # Multi-label blob models
-        for k in ["moodtheme", "instrument"]:
-            if k in DS:
-                try:    out[k] = DS[k](emb).mean(axis=0).astype(np.float32)
-                except: out[k] = None
-        return out
 
+# Score columns written for every scored track (scan and re-score alike).
+SCORE_COLS = ([col for (_c, col, _p) in HEADS.values()] + ["party_score"]
+              + [p90 for (_c, _col, p90) in HEADS.values() if p90])
+
+
+def _score(emb) -> dict:
+    """Heads on effnet frames: mean + p90 of each binary head's named class,
+    moodtheme mean + p90, instrument mean. Missing/failed heads stay None."""
+    out = {}
+    for key, (_cls, col, p90_col) in HEADS.items():
+        if key not in HEAD_COL:
+            continue
+        try:
+            fr = DS[key](emb)[:, HEAD_COL[key]]
+            out[col] = float(fr.mean())
+            if p90_col:
+                out[p90_col] = float(np.percentile(fr, 90))
+        except Exception as e:
+            logging.warning(f"[SCORE] {key}: {e}")
+    if out.get("mood_party") is not None:
+        out["party_score"] = out["mood_party"]   # one model, one meaning (see MODEL_FILES)
+    for k in ("moodtheme", "instrument"):
+        if k in DS:
+            try:
+                fr = DS[k](emb)
+                out[k] = fr.mean(axis=0).astype(np.float32)
+                if k == "moodtheme":
+                    out["moodtheme_p90"] = np.percentile(fr, 90, axis=0).astype(np.float32)
+            except Exception as e:
+                logging.warning(f"[SCORE] {k}: {e}")
+    # Only a score set that can drive vibe tags counts as current; otherwise the
+    # track stays outdated and is retried next run.
+    out["features_version"] = (FEATURES_VERSION
+                               if all(out.get(HEADS[k][1]) is not None for k in CORE_HEADS)
+                               else None)
+    return out
+
+
+def _blob(a):
+    return a.astype(np.float32).tobytes() if a is not None else None
+
+
+def _fmt_dur(seconds: float) -> str:
+    m = max(1, int(round(seconds / 60)))
+    h, m = divmod(m, 60)
+    return f"{h} h {m:02d} min" if h else f"{m} min"
+
+
+if to_scan or to_rescore:
+    _load_models(need_maest=bool(to_scan))
+
+
+if to_scan:
     def _flush(batch_tracks, batch_meta):
         """Write a batch of scan results to both DBs."""
-        scalar_cols = [
-            "vocals_prob", "danceability", "party_score", "timbre", "genre",
-            "mood_aggressive", "mood_happy", "mood_relaxed", "mood_sad",
-            "mood_acoustic", "mood_party",
-        ]
+        scalar_cols = SCORE_COLS + ["genre", "features_version"]
         for r in batch_tracks:
             _update_both(
                 conn_new, conn_old, "tracks",
@@ -724,10 +902,11 @@ if to_scan:
                 "path=?",
                 [r.get(c) for c in scalar_cols] + [r["path"]],
             )
-        meta_cols = ["track_path", "genre_scores", "embeddings", "moodtheme", "instrument"]
+        meta_cols = ["track_path", "genre_scores", "embeddings", "moodtheme",
+                     "moodtheme_p90", "instrument"]
         for m in batch_meta:
             _write_both(conn_new, conn_old, "track_metadata", meta_cols,
-                        [m["path"], m["gs"], m["emb"], m["mt"], m["inst"]])
+                        [m["path"], m["gs"], m["emb"], m["mt"], m["mt90"], m["inst"]])
         conn_new.commit()
         if conn_old is not conn_new:
             conn_old.commit()
@@ -744,47 +923,30 @@ if to_scan:
             if EFFNET is None:
                 raise RuntimeError("effnet model missing — cannot scan")
 
-            # # Reinitialise EFFNET every 5 files to prevent TF state corruption
-            # if i % 5 == 0:
-            #     del EFFNET
-            #     EFFNET = TensorflowPredictEffnetDiscogs(
-            #         graphFilename=str(TRAINED_DIR / MODEL_FILES["effnet"]),
-            #         output="PartitionedCall:1")
-
-            a44 = es.MonoLoader(filename=str(path), sampleRate=AUDIO_SR)()
-            a16 = es.MonoLoader(filename=str(path), sampleRate=MAEST_SR,
+            # One 16 kHz load feeds effnet and MAEST: both were trained on 16 kHz.
+            a16 = es.MonoLoader(filename=str(path), sampleRate=MODEL_SR,
                                 resampleQuality=4)()
-            emb = EFFNET(a44)
+            emb = EFFNET(a16)
             gs  = _genre_scores(a16)
-            ds  = _downstream(emb)
+            ds  = _score(emb)
 
             # Top genre from MAEST
             top_genre = None
             if gs is not None and maest_classes:
                 top_genre = maest_classes[int(np.argmax(gs))]\
                             .replace("---", " - ").title()
-            bt.append({
-                "path":           str(path),
-                "vocals_prob":    ds.get("vocals_prob"),
-                "danceability":   ds.get("danceability"),
-                "party_score":    ds.get("party_score"),
-                "timbre":         ds.get("timbre"),
-                "genre":          top_genre,
-                "mood_aggressive":ds.get("mood_aggressive"),
-                "mood_happy":     ds.get("mood_happy"),
-                "mood_relaxed":   ds.get("mood_relaxed"),
-                "mood_sad":       ds.get("mood_sad"),
-                "mood_acoustic":  ds.get("mood_acoustic"),
-                "mood_party":     ds.get("mood_party"),
-            })
+            bt.append({"path": str(path), "genre": top_genre,
+                       **{c: ds.get(c) for c in SCORE_COLS},
+                       "features_version": ds["features_version"]})
             bm.append({
                 "path": str(path),
-                "gs":   gs.tobytes() if gs is not None else None,
+                "gs":   _blob(gs),
                 "emb":  emb.mean(axis=0).astype(np.float32).tobytes(),
-                "mt":   ds["moodtheme"].tobytes() if ds.get("moodtheme") is not None else None,
-                "inst": ds["instrument"].tobytes() if ds.get("instrument") is not None else None,
+                "mt":   _blob(ds.get("moodtheme")),
+                "mt90": _blob(ds.get("moodtheme_p90")),
+                "inst": _blob(ds.get("instrument")),
             })
-            del a44, a16, emb, gs, ds
+            del a16, emb, gs, ds
             gc.collect()
         except Exception as e:
             errors += 1
@@ -802,6 +964,87 @@ if to_scan:
 
     print(f"  Scanned:  {len(to_scan) - errors}")
     print(f"  Errors:   {errors}  → {LOG_DIR / 'pipeline_01.log'}")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#%% Stage 2b: Re-score tracks scored by older embed code
+# ══════════════════════════════════════════════════════════════════════════════
+"""
+Older STACKS fed effnet 44.1 kHz audio (it expects 16 kHz) and stored four head
+columns inverted, so energy/mood scores -- and the vibe tags built on them --
+were wrong. Each such track (features_version < FEATURES_VERSION) gets effnet +
+heads re-run on 16 kHz audio: new embeddings, mood/party/... mean + p90,
+moodtheme, instrument. MAEST genre scores and the genre column are kept.
+Saved every COMMIT_EVERY tracks, so an interrupted run loses at most that many.
+"""
+if _rescore_total:
+    print(f"\n── Stage 2b: Re-score ({_rescore_total} tracks with old model scores) ──")
+    print("  One-time fix: older STACKS fed the mood/energy models the wrong sample rate,")
+    print("  so vibe tags were off. Re-running them on 16 kHz audio (genre is kept).")
+    print("  Library Map clusters and Comp tags will shift a little afterwards.")
+
+_core_ok = EFFNET is not None and all(k in HEAD_COL for k in CORE_HEADS)
+if to_rescore and not _core_ok:
+    print("  !! effnet or the party/aggressive models are missing — re-scoring skipped.")
+elif _rescore_total and not to_rescore:
+    print("  Skipped this run (--rescore-limit 0).")
+elif to_rescore:
+    import time as _time
+    _n = len(to_rescore)
+    print(f"  This run: {_n} tracks, about {_fmt_dur(_n * RESCORE_S_PER_TRACK)} "
+          f"(~{RESCORE_S_PER_TRACK:.0f} s per track).")
+    print(f"  Progress is saved every {COMMIT_EVERY} tracks — stopping is safe, "
+          f"the rest continues on the next Embed run.")
+
+    _rs_cols = SCORE_COLS + ["features_version"]
+
+    def _rescore_flush(batch):
+        for r in batch:
+            conn_new.execute(
+                f"UPDATE tracks SET {', '.join(c + '=?' for c in _rs_cols)} WHERE path=?",
+                [r.get(c) for c in _rs_cols] + [r["path"]])
+            conn_new.execute(
+                "UPDATE track_metadata SET embeddings=?, moodtheme=?, moodtheme_p90=?, "
+                "instrument=? WHERE track_path=?",
+                [r["emb"], _blob(r.get("moodtheme")), _blob(r.get("moodtheme_p90")),
+                 _blob(r.get("instrument")), r["path"]])
+        conn_new.commit()
+
+    _batch, _rs_err, _rs_ok = [], 0, 0
+    _t0 = _time.time()
+    _milestone = max(1, _n // 20)
+    for i, db_path in enumerate(tqdm(to_rescore, desc="  Re-scoring"), 1):
+        try:
+            a16 = es.MonoLoader(filename=str(to_path(db_path)), sampleRate=MODEL_SR,
+                                resampleQuality=4)()
+            emb = EFFNET(a16)
+            ds  = _score(emb)
+            ds["path"] = db_path
+            ds["emb"]  = emb.mean(axis=0).astype(np.float32).tobytes()
+            _batch.append(ds)
+            if ds["features_version"]:
+                _rs_ok += 1
+            del a16, emb
+        except Exception as e:
+            _rs_err += 1
+            log_err(db_path, "RESCORE", e)
+            tqdm.write(f"  ERR {Path(db_path).name}: {e}")
+        if len(_batch) >= COMMIT_EVERY:
+            _rescore_flush(_batch)
+            _batch.clear()
+            gc.collect()
+        if i % _milestone == 0 or i == _n:
+            _el = _time.time() - _t0
+            _left = _el / i * (_n - i)
+            tqdm.write(f"  Re-scored {i}/{_n} ({i * 100 // _n}%)"
+                       + (f" — about {_fmt_dur(_left)} left" if i < _n else "")
+                       + f"  [{_el / i:.1f} s/track]")
+    if _batch:
+        _rescore_flush(_batch)
+
+    _left_total = _rescore_total - _rs_ok
+    print(f"  Re-scored: {_rs_ok}   Errors: {_rs_err}"
+          + (f"   Still to do: {_left_total} (next Embed run)" if _left_total else ""))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -825,10 +1068,17 @@ else:
 
 all_db_paths = {r[0] for r in conn_new.execute("SELECT path FROM tracks").fetchall()}
 new_entries  = 0
+skipped_missing = 0
 
 for path_str in all_db_paths:
     nk = _norm(path_str)
     if nk not in ledger:
+        # A DB row whose file is gone must not become a ledger entry: pipeline_00's
+        # reconcile deletes such "ghost" entries again, and this stage re-seeded
+        # them on every run (300 of them, forever).
+        if not to_path(path_str).exists():
+            skipped_missing += 1
+            continue
         row = conn_new.execute(
             "SELECT artist, title, duration, size FROM tracks WHERE path=?", (path_str,)
         ).fetchone()
@@ -853,6 +1103,8 @@ save_ledger(ledger)
 
 print(f"  Ledger entries total:  {len(ledger)}")
 print(f"  New entries seeded:    {new_entries}")
+if skipped_missing:
+    print(f"  Skipped (DB row has no file on disk): {skipped_missing}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -906,18 +1158,23 @@ for _ap in sorted(NEW_AUDIO.iterdir()):
 
     # Read current embedded tags
     _write_artist = _write_title = None
+    _write_genre  = _genre
     try:
         _existing = EasyID3(_ap)
         if _sp_artist and not (", ".join(_existing.get("artist", [])) or None):
             _write_artist = _sp_artist
         if _sp_title and not (" ".join(_existing.get("title", [])) or None):
             _write_title = _sp_title
+        # Genre already in the file? Don't rewrite the tags (and the file's mtime)
+        # on every run -- this used to touch all ~500 mp3s each time.
+        if _genre and _existing.get("genre", []) == [_genre]:
+            _write_genre = None
     except ID3NoHeaderError:
         _write_artist = _sp_artist
         _write_title  = _sp_title
 
-    if _write_artist or _write_title or _genre:
-        _enrich_mp3_tags(_ap, _write_artist, _write_title, _genre)
+    if _write_artist or _write_title or _write_genre:
+        _enrich_mp3_tags(_ap, _write_artist, _write_title, _write_genre)
         _tag_updated += 1
     else:
         _tag_skipped += 1

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- STACKS app icon. Source of truth for assets/stacks.ico (tools/make_icon.py draws the
+       same geometry) and web/favicon.svg. Keep the three in sync. -->
+  <rect width="256" height="256" rx="28" fill="#000"/>
+  <g fill="none" stroke="#C462DD" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M60 98 L60 162 L112 130 Z" stroke-width="13"/>
+    <path d="M120 84 H198 M135 113 H198 M135 143 H198 M120 172 H198" stroke-width="10"/>
+  </g>
+</svg>

@@ -31,7 +31,15 @@ def main():
         miss += check("web app", WEB)
     if arg in ("--pipeline", "--all"):
         miss += check("pipeline", PIPELINE)
-        print(f"\n  fpcalc (system binary): {'✓ found' if shutil.which('fpcalc') else '✗ missing — sudo apt install libchromaprint-tools'}")
+        # System binaries (not pip): fpcalc fingerprints files in pipe00; ffmpeg is
+        # what yt-dlp uses to convert downloads to mp3 and what the waveform
+        # renderer shells out to. Missing ones fail the check like a missing import.
+        for binary, hint in (("fpcalc", "sudo apt install libchromaprint-tools"),
+                             ("ffmpeg", "sudo apt install ffmpeg")):
+            found = shutil.which(binary)
+            print(f"\n  {binary} (system binary): {'✓ found' if found else '✗ missing — ' + hint}")
+            if not found:
+                miss.append(binary)
     if miss:
         print(f"\n✗ missing: {', '.join(sorted(set(miss)))}")
         print("  install with the matching requirements file (web: requirements.txt, pipeline: requirements-pipeline.txt)")

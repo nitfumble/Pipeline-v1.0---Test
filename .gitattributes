@@ -1,0 +1,8 @@
+# Scripts that run inside WSL must keep LF endings even when checked out on
+# Windows with core.autocrlf=true -- a stray CR makes bash fail on `set -e\r`.
+*.sh   text eol=lf
+*.bat  text eol=crlf
+*.ps1  text eol=crlf
+*.iss  text eol=crlf
+*.ico  binary
+*.png  binary

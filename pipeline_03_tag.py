@@ -78,7 +78,7 @@ from pyrekordbox.db6 import tables
 
 # Canonical path handling + atomic writes — single source of truth (dj_paths.py).
 # Aliased so existing _norm()/_wsl_path() call sites keep working.
-from config import load
+from config import load, resolve_model_dir
 from dj_paths import (
     to_key as _norm,
     to_posix as _wsl_path,
@@ -111,9 +111,7 @@ RB_DB_PATH          = _rb.master_db
 RECENTLY_ADDED_DAYS = _rb.recently_added_days
 
 # Essentia model label files: configured dir, else repo-bundled models/ (git).
-_cfg_models = to_path(cfg.embed.model_dir) if cfg.embed.model_dir else None
-TRAINED_DIR = _cfg_models if (_cfg_models and _cfg_models.exists()) \
-              else (Path(__file__).resolve().parent / "models")
+TRAINED_DIR = resolve_model_dir(cfg.embed.model_dir)
 
 # ── Args ──────────────────────────────────────────────────────────────────────
 _parser = argparse.ArgumentParser(description="Pipeline 03 — Tag & Sync")
@@ -374,7 +372,15 @@ def _export_tags_to_m3u8():
     led = load_ledger()
     by_tag: dict = {}
     for e in led.values():
-        for tag in (e.get("spot") or []):
+        # `spot` is only refreshed by the Rekordbox sync, so with RB off it goes
+        # stale (and still carries legacy "Floor - X" / "Flag - X" names). The tag
+        # playlists on Spotify are what pipeline_00 keeps current in
+        # `spotify_playlists`: map those names ("Opener [RB]") back to their tags
+        # and prefer them; fall back to `spot` for tracks with no tag playlist.
+        tags = {PLAYLIST_TO_TAG[pl] for pl in (e.get("spotify_playlists") or []) if pl in PLAYLIST_TO_TAG}
+        if not tags:
+            tags = set(e.get("spot") or [])
+        for tag in sorted(tags):
             by_tag.setdefault(tag, []).append(e)
     FLAGS_PLAYLIST_DIR.mkdir(parents=True, exist_ok=True)
     written = 0
@@ -616,13 +622,14 @@ def classify_genre(gs):
         tags.append("Others")
     return tags
 
-def classify_vibe(party_score, sp_dance, bpm, mood_agg, mood_rel, mood_sad, mood_party):
+def classify_vibe(party_score, bpm, mood_agg, mood_rel, mood_sad, mood_party):
     tags, scores, weights = [], [], []
+    # Weights are what this blend has always produced for tracks without Spotify's
+    # (retired) danceability value: party score 0.50, tempo 0.35.
     if party_score is not None: scores.append(party_score);                          weights.append(0.50)
-    if sp_dance    is not None: scores.append(sp_dance);                             weights.append(0.35)
-    if bpm and bpm > 0:         scores.append(float(np.clip((bpm-80)/100, 0, 1)));  weights.append(0.15)
+    if bpm and bpm > 0:         scores.append(float(np.clip((bpm-80)/100, 0, 1)));  weights.append(0.35)
     if scores:
-        v = float(np.average(scores, weights=weights[:len(scores)]))
+        v = float(np.average(scores, weights=weights))
         if   v < VIBE_DANCE_T["chill"]:   tags.append("Chill")
         elif v < VIBE_DANCE_T["groovy"]:  tags.append("Groovy")
         elif v < VIBE_DANCE_T["driving"]: tags.append("Driving")
@@ -768,7 +775,7 @@ print(f"  Ledger entries: {len(ledger)}")
 _active_db = MUSIC_DB
 conn = sqlite3.connect(_active_db)
 rows = conn.execute("""
-    SELECT t.path, t.bpm, t.vocals_prob, t.sp_danceability, t.party_score,
+    SELECT t.path, t.bpm, t.vocals_prob, t.party_score,
            t.mood_aggressive, t.mood_happy, t.mood_relaxed,
            t.mood_sad, t.mood_acoustic, t.mood_party,
            t.date_added, tm.genre_scores, tm.instrument
@@ -1049,7 +1056,7 @@ _auto_tag_ids  = {tid for tid, n in tag_id_to_name.items() if n in AUTO_TAG_NAME
 _tracks_with_auto = {cid for (cid, tid) in existing_assignments if tid in _auto_tag_ids}
 
 for row in rows:
-    (path, bpm, vp, sp_dance, party_score,
+    (path, bpm, vp, party_score,
      mood_agg, mood_happy, mood_rel, mood_sad, mood_ac, mood_party,
      date_added, genre_blob, inst_blob) = row
 
@@ -1070,7 +1077,7 @@ for row in rows:
                     assign_tag(content_id, tag, stats)
                     stats["genre_dist"][tag] = stats["genre_dist"].get(tag, 0) + 1
 
-            for tag in classify_vibe(party_score, sp_dance, bpm,
+            for tag in classify_vibe(party_score, bpm,
                                       mood_agg, mood_rel, mood_sad, mood_party):
                 assign_tag(content_id, tag, stats)
                 stats["vibe_dist"][tag] = stats["vibe_dist"].get(tag, 0) + 1

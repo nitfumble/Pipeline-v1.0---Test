@@ -18,7 +18,15 @@ if errorlevel 1 (
     exit /b 1
 )
 
-for /f "delims=" %%i in ('wsl.exe wslpath "%HEREDIR%"') do set "WSLPATH=%%i"
+REM The installer records which WSL user it built the Python environments for
+REM (they live under that user's home). Launch as the same user; on a dev
+REM machine without this file, fall back to the default WSL user.
+set "WSLUSER="
+set "WSLU="
+if exist "%ProgramData%\STACKS\wsl_user.txt" set /p WSLUSER=<"%ProgramData%\STACKS\wsl_user.txt"
+if defined WSLUSER set "WSLU=-u %WSLUSER%"
+
+for /f "delims=" %%i in ('wsl.exe %WSLU% wslpath "%HEREDIR%"') do set "WSLPATH=%%i"
 
 if "%WSLPATH%"=="" (
     echo Couldn't translate the project path for WSL. Diagnostic info:
@@ -27,7 +35,7 @@ if "%WSLPATH%"=="" (
     exit /b 1
 )
 
-wsl.exe bash -lc "cd '%WSLPATH%' && chmod +x start.sh && ./start.sh"
+wsl.exe %WSLU% bash -lc "cd '%WSLPATH%' && chmod +x start.sh && ./start.sh"
 if errorlevel 1 (
     echo.
     echo Something went wrong starting the server -- see the output above.

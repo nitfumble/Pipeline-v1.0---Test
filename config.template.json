@@ -46,7 +46,7 @@
     }
   },
   "spotify": {
-    "redirect_uri": "http://localhost:8888/callback",
+    "redirect_uri": "http://127.0.0.1:8888/callback",
     "scopes": "playlist-read-private playlist-modify-private playlist-modify-public",
     "token_cache": "{db}/.spotify_cache",
     "tag_playlists": [
@@ -358,6 +358,9 @@
   },
   "logging": {
     "level": "INFO"
+  },
+  "updates": {
+    "check_enabled": true
   },
   "pipeline_python": ""
 }

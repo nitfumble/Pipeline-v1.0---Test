@@ -17,7 +17,6 @@ reuses it after that). You shouldn't need to pip install anything by hand:
 or just double-click start_stacks.bat on Windows, which calls this for you.
 
 KNOWN GAPS (unchanged from Part 1 — see chat, not re-explaining here):
-  - no "energy" metric (no backing column)
   - tags (Genre/Set Position/Vibe/Extras) are stubbed to genre-only
   - preference_score/sim_keep/sim_delete are unpopulated columns
 
@@ -31,14 +30,17 @@ WIZARD SCOPE — deliberately smaller than config.py's CLI `--init`:
     oversight.
 """
 import asyncio
+import base64
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
 import subprocess as _subproc
 import threading
 import time
+import urllib.request
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -56,11 +58,25 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import config as cfgmod
-from config import load, save, save_secrets, validate, Config, reset as cfg_reset
-from dj_paths import to_win, to_path, to_key
+from config import (load, save, save_secrets, validate, validate_detailed, blocking_problems,
+                    Config, Problem, reset as cfg_reset)
+from dj_paths import (to_win, to_path, to_key, to_posix, is_wsl, windows_known_folders, windows_music_dir,
+                      atomic_write_json)
+from cluster_naming import name_clusters
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-app = FastAPI(title="Stacks API")
+
+
+def _read_version() -> str:
+    """Installed STACKS version (the VERSION file ships with the code)."""
+    try:
+        return (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip() or "0.0.0"
+    except OSError:
+        return "0.0.0-dev"
+
+
+APP_VERSION = _read_version()
+app = FastAPI(title="Stacks API", version=APP_VERSION)
 
 CLUSTER_PALETTE = [
     "#4DD9C9", "#5B9FE8", "#E8B84D", "#D98C3D", "#9D7FE8",
@@ -71,6 +87,7 @@ NOISE_COLOR = "#5A5D63"
 
 # ── Module-level caches (mtime-keyed, invalidate when file changes) ───────────
 _clusters_cache   = {"mtime": None, "by_path": {}, "clusters": []}
+_methods_cache    = {"mtime": None, "data": None}
 _ledger_cache     = {"mtime": None, "data": {}}
 _tags_cache       = {"mtime": None, "data": {}}
 _embeddings_cache = {"loaded": False, "matrix": None, "paths": [], "path_idx": {}}
@@ -147,6 +164,11 @@ def _cfg() -> Config:
     return load(require_setup=False)
 
 
+def _no_library_msg(music_db) -> str:
+    return ("Your library hasn't been analysed yet. Run \"Embed & Register\" on the Run Pipeline page first "
+            f"(STACKS looked for {to_win(music_db) if music_db else 'the library database'}).")
+
+
 @app.on_event("startup")
 def _ensure_dirs_on_boot() -> None:
     """Make sure the library's directory structure exists on every server
@@ -160,6 +182,9 @@ def _ensure_dirs_on_boot() -> None:
             cfg.ensure_dirs()
     except Exception as e:
         print(f"[startup] couldn't ensure library directories: {e}")
+    # Ask Windows for the user's folders now (PowerShell takes a moment to start),
+    # so the setup form's default library folder appears instantly.
+    threading.Thread(target=windows_known_folders, daemon=True).start()
     # Pre-populate Spotify playlist cache in background if no cache exists
     threading.Thread(target=_startup_precompute_spotify, daemon=True).start()
 
@@ -179,11 +204,27 @@ def _startup_precompute_spotify():
         pass
 
 
+def _setup_problems(raw: dict, secrets: dict) -> list:
+    """What still blocks setup: library folder, Rekordbox database (only if switched
+    on) and the Spotify + Soulseek logins every download/sync stage needs."""
+    return validate_detailed(raw, secrets, require_setup=False, require_credentials=True)
+
+
 def _require_configured(cfg: Config) -> None:
-    problems = validate(cfg.raw, cfg.secrets, require_setup=False)
-    blocking = [p for p in problems if "library_root" in p or "master_db" in p]
-    if not cfg.raw.get("setup_complete") or blocking:
-        raise HTTPException(409, "Library isn't configured yet — finish setup first.")
+    if not cfg.raw.get("setup_complete") or blocking_problems(_setup_problems(cfg.raw, cfg.secrets)):
+        raise HTTPException(409, "STACKS isn't set up yet — finish the setup form first (Settings ⚙).")
+
+
+def _rekordbox_db_guess() -> str:
+    """Windows path of Rekordbox's master.db if it sits in the default place, else ''."""
+    prof = windows_known_folders().get("profile")
+    if not prof:
+        return ""
+    guess = prof + "\\AppData\\Roaming\\Pioneer\\rekordbox\\master.db"
+    try:
+        return guess if to_path(guess).exists() else ""
+    except OSError:
+        return ""
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -197,21 +238,30 @@ class SetupPayload(BaseModel):
     spotify_client_secret: str = ""
     slskd_username: str = ""
     slskd_password: str = ""
+    updates_check_enabled: Optional[bool] = None   # None = leave as it is
+    soulseek_dir: Optional[str] = None             # None = leave as it is; "" = back to the default
 
 
-@app.get("/api/setup")
-def get_setup():
-    cfg = _cfg()
-    problems = validate(cfg.raw, cfg.secrets, require_setup=False)
-    blocking = [p for p in problems if "library_root" in p or "master_db" in p]
+def _setup_status(cfg: Config, extra_problems=()) -> dict:
+    problems = _setup_problems(cfg.raw, cfg.secrets) + list(extra_problems)
+    blocking = blocking_problems(problems)
+    field_errors = {}
+    for p in problems:
+        if p.field and p.field not in field_errors:
+            field_errors[p.field] = p.message
+    root = cfg.raw["paths"]["library_root"]
     return {
         "setup_complete": bool(cfg.raw.get("setup_complete")) and not blocking,
-        "problems": problems,
+        "problems": [p.message for p in problems],
+        "field_errors": field_errors,
         "values": {
-            "library_root": cfg.raw["paths"]["library_root"],
+            "library_root": to_win(root) if root else "",
+            # Windows Music folder (C:\Users\<name>\Music): the suggested library folder
+            "default_library_root": windows_music_dir(),
             "rekordbox_enabled": cfg.raw["rekordbox"]["enabled"],
             "download_enabled": cfg.raw.get("download", {}).get("enabled", True),
             "rekordbox_master_db": cfg.raw["rekordbox"]["master_db"],
+            "rekordbox_detected": _rekordbox_db_guess(),
             # secrets are never echoed back — just whether they're already set,
             # so the form can show "already set, leave blank to keep" instead
             # of a round-tripped plaintext credential.
@@ -219,8 +269,42 @@ def get_setup():
             "spotify_client_secret_set": bool(cfg.secrets.get("spotify", {}).get("client_secret")),
             "slskd_username_set": bool(cfg.secrets.get("slskd", {}).get("username")),
             "slskd_password_set": bool(cfg.secrets.get("slskd", {}).get("password")),
+            "spotify_redirect_uri": cfg.raw.get("spotify", {}).get("redirect_uri", ""),
+            "updates_check_enabled": bool((cfg.raw.get("updates") or {}).get("check_enabled", True)),
+            "soulseek_dir": to_win(cfg.paths.soulseek) if cfg.paths.soulseek else "",
+            "soulseek_dir_default": _default_soulseek_win(cfg.raw),
+            "version": APP_VERSION,
         },
     }
+
+
+def _default_soulseek_win(raw: dict) -> str:
+    """The Soulseek download folder you get when none is chosen: inside the library folder."""
+    root = raw["paths"].get("library_root") or ""
+    tmpl = cfgmod.DEFAULTS["paths"]["soulseek"]
+    return to_win(to_path(tmpl.replace("{root}", root))) if root else ""
+
+
+def _folder_stats(p: Optional[Path]):
+    """(file count, total bytes) under a folder; (0, 0) if it's missing."""
+    n = b = 0
+    try:
+        if p and p.exists():
+            for f in p.rglob("*"):
+                if f.is_file():
+                    n += 1
+                    try:
+                        b += f.stat().st_size
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    return n, b
+
+
+@app.get("/api/setup")
+def get_setup():
+    return _setup_status(_cfg())
 
 
 @app.post("/api/setup")
@@ -228,11 +312,32 @@ def post_setup(payload: SetupPayload):
     cfg = _cfg()
     data = cfg.raw
     secrets = cfg.secrets
+    old_slsk = cfg.paths.soulseek if data["paths"].get("library_root") else None
 
     data["paths"]["library_root"] = payload.library_root.strip()
     data["rekordbox"]["enabled"] = payload.rekordbox_enabled
     if payload.rekordbox_enabled:
         data["rekordbox"]["master_db"] = payload.rekordbox_master_db.strip()
+    if payload.updates_check_enabled is not None:
+        data.setdefault("updates", {})["check_enabled"] = payload.updates_check_enabled
+    extra = []
+    if payload.soulseek_dir is not None:
+        new = payload.soulseek_dir.strip()
+        default_tmpl = cfgmod.DEFAULTS["paths"]["soulseek"]
+        # The default location is stored as the {root} template, so it keeps following
+        # the library folder; anything else is stored as chosen -- but only if it can
+        # work. A bad folder is reported on the field and the current one is kept, so
+        # a typo never leaves slskd and the pipeline pointing at nothing.
+        if not new or (to_win(new).lower().rstrip("\\") == _default_soulseek_win(data).lower()):
+            data["paths"]["soulseek"] = default_tmpl
+        else:
+            cand = json.loads(json.dumps(data))
+            cand["paths"]["soulseek"] = new
+            prob = cfgmod._soulseek_dir_problem(cand)
+            if prob:
+                extra.append(prob)
+            else:
+                data["paths"]["soulseek"] = new
 
     # blank field = "leave the existing secret alone", not "erase it"
     if payload.spotify_client_id.strip():
@@ -244,16 +349,32 @@ def post_setup(payload: SetupPayload):
     if payload.slskd_password.strip():
         secrets["slskd"]["password"] = payload.slskd_password.strip()
 
-    problems = validate(data, secrets, require_setup=False)
-    blocking = [p for p in problems if "library_root" in p or "master_db" in p]
-    data["setup_complete"] = not blocking
+    data["setup_complete"] = not blocking_problems(_setup_problems(data, secrets))
+    if data["setup_complete"]:
+        try:
+            Config(data, secrets).ensure_dirs()
+        except OSError as e:
+            data["setup_complete"] = False
+            extra.append(Problem("library_root_create", "library_root",
+                                 f"STACKS couldn't create its folders in {to_win(data['paths']['library_root'])} "
+                                 f"({e.strerror or e}). Choose a different folder."))
 
     save(data)
     save_secrets(secrets)
-    if data["setup_complete"]:
-        Config(data, secrets).ensure_dirs()
+    new_cfg = _cfg()
+    out = _setup_status(new_cfg, extra)
 
-    return get_setup()
+    # Soulseek download folder moved: tell the page what's left in the old one (it offers
+    # to move it) and whether slskd needs a restart to start using the new one.
+    new_slsk = new_cfg.paths.soulseek if new_cfg.paths.library_root else None
+    if old_slsk and new_slsk and to_key(str(old_slsk)) != to_key(str(new_slsk)):
+        n, b = _folder_stats(old_slsk)
+        url = new_cfg.raw.get("slskd", {}).get("url", "http://127.0.0.1:5030")
+        out["soulseek_change"] = {
+            "from": to_win(old_slsk), "to": to_win(new_slsk), "files": n, "bytes": b,
+            "slskd_running": _slskd_running(url),
+        }
+    return out
 
 
 class ResetPayload(BaseModel):
@@ -268,76 +389,453 @@ def post_config_reset(payload: ResetPayload):
     return get_setup()
 
 
+def _browse_roots() -> list:
+    """Top level of the in-app folder browser: the user's Windows folders, then the
+    drives that are really mounted ('/mnt/d' can exist as an empty leftover dir
+    after a drive is unplugged -- os.path.ismount tells them apart)."""
+    roots = []
+    k = windows_known_folders()
+    for key, label in (("music", "Music"), ("documents", "Documents"),
+                       ("desktop", "Desktop"), ("downloads", "Downloads")):
+        win = k.get(key)
+        try:
+            if win and to_path(win).is_dir():
+                roots.append({"name": label, "display_path": win, "path": str(to_path(win)),
+                              "is_dir": True, "group": "Quick access"})
+        except OSError:
+            pass
+    mnt = Path("/mnt")
+    if mnt.is_dir():
+        for d in sorted(mnt.iterdir()):
+            if len(d.name) == 1 and d.name.isalpha() and os.path.ismount(d):
+                roots.append({"name": f"Drive {d.name.upper()}:", "display_path": d.name.upper() + ":\\",
+                              "path": str(d), "is_dir": True, "group": "This PC"})
+    return roots
+
+
+_BROWSE_HIDDEN = {"system volume information", "recovery", "config.msi", "msocache"}
+
+
 @app.get("/api/browse")
 def browse(path: Optional[str] = None, files: bool = False):
-    """Lists real directories (and optionally files) on disk, for the wizard's
-    Browse buttons. A native <input type=file> picker can't give us an actual
-    filesystem path (browsers hide it deliberately) -- but since this server
-    already runs locally with full filesystem access, it can just tell the
-    frontend what's there directly."""
+    """Lists real directories (and optionally files) on disk. Fallback for the
+    Browse buttons when the native Windows dialog (/api/pick-path) isn't
+    available. A browser's own file picker can't give us a real filesystem path
+    (browsers hide it deliberately) -- but this server already runs locally with
+    full filesystem access, so it can just tell the frontend what's there."""
     if not path:
-        roots = []
-        mnt = Path("/mnt")
-        if mnt.exists():
-            for d in sorted(mnt.iterdir()):
-                if d.is_dir() and len(d.name) == 1:
-                    roots.append({"name": d.name.upper() + ":", "display_path": d.name.upper() + ":\\",
-                                  "path": str(d), "is_dir": True})
-        home = Path.home()
-        roots.append({"name": f"Home ({home.name})", "display_path": str(home),
-                      "path": str(home), "is_dir": True})
-        return {"path": None, "display_path": None, "parent": None, "entries": roots}
+        return {"path": None, "display_path": None, "parent": None, "entries": _browse_roots()}
 
     p = to_path(path)
     try:
         p = p.resolve()
     except Exception:
-        raise HTTPException(400, f"invalid path: {path}")
+        raise HTTPException(400, f"That isn't a valid folder: {path}")
     if not p.exists() or not p.is_dir():
-        raise HTTPException(404, f"not a directory: {p}")
+        raise HTTPException(404, f"That folder doesn't exist (any more): {to_win(str(p))}")
 
     entries = []
     try:
         for child in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
-            if child.name.startswith("."):
+            name = child.name
+            if name.startswith((".", "$")) or name.lower() in _BROWSE_HIDDEN:
                 continue
-            if child.is_dir():
-                entries.append({"name": child.name, "display_path": to_win(str(child)),
+            try:
+                is_dir = child.is_dir()
+            except OSError:
+                continue        # dangling junction / no access
+            if is_dir:
+                entries.append({"name": name, "display_path": to_win(str(child)),
                                 "path": str(child), "is_dir": True})
             elif files:
-                entries.append({"name": child.name, "display_path": to_win(str(child)),
+                entries.append({"name": name, "display_path": to_win(str(child)),
                                 "path": str(child), "is_dir": False})
     except PermissionError:
         pass
 
-    parent = None if str(p) == p.anchor else str(p.parent)
+    # A drive root ('/mnt/e') goes "up" to the top-level list, not to '/mnt'.
+    parent = None if (str(p) == p.anchor or re.fullmatch(r"/mnt/[A-Za-z]", str(p))) else str(p.parent)
     return {"path": str(p), "display_path": to_win(str(p)), "parent": parent, "entries": entries}
+
+
+class PickPayload(BaseModel):
+    kind: str = "dir"          # "dir" | "file"
+    start: str = ""            # current value of the field (any path form)
+    title: str = ""
+    filter: str = ""           # OpenFileDialog filter, e.g. "Rekordbox database|master.db|All files|*.*"
+    hint: str = ""             # "rekordbox": start where Rekordbox keeps master.db
+
+
+# Native Windows folder/file dialog, driven through powershell.exe (WSL interop).
+# The invisible TopMost owner form keeps the dialog in front of the browser.
+# Inputs arrive as environment variables (no quoting problems); the answer is the
+# last stdout line: "OK|<windows path>" or "CANCEL".
+_PICK_PS = r"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.FormBorderStyle = 'None'
+$owner.Opacity = 0; $owner.StartPosition = 'CenterScreen'
+$owner.Show(); $owner.Activate()
+try {
+  if ($env:STACKS_PICK_KIND -eq 'file') {
+    $d = New-Object System.Windows.Forms.OpenFileDialog
+    $d.Title = $env:STACKS_PICK_TITLE
+    if ($env:STACKS_PICK_FILTER) { $d.Filter = $env:STACKS_PICK_FILTER }
+    if ($env:STACKS_PICK_DIR)    { $d.InitialDirectory = $env:STACKS_PICK_DIR }
+    if ($env:STACKS_PICK_NAME)   { $d.FileName = $env:STACKS_PICK_NAME }
+    $d.CheckFileExists = $true
+    $res = $d.ShowDialog($owner); $picked = $d.FileName
+  } else {
+    $d = New-Object System.Windows.Forms.FolderBrowserDialog
+    $d.Description = $env:STACKS_PICK_TITLE
+    $d.ShowNewFolderButton = $true
+    if ($env:STACKS_PICK_DIR) { $d.SelectedPath = $env:STACKS_PICK_DIR }
+    $res = $d.ShowDialog($owner); $picked = $d.SelectedPath
+  }
+} finally { $owner.Close() }
+if ($res -eq [System.Windows.Forms.DialogResult]::OK) { 'OK|' + $picked } else { 'CANCEL' }
+"""
+
+
+def _pick_start(start: str, hint: str):
+    """(Windows folder, file name) the native dialog should open at: the nearest
+    existing folder of what's already typed in the field, else a sensible default."""
+    name = ""
+    if start.strip():
+        try:
+            p = to_path(start.strip())
+            if p.is_file():
+                name, p = p.name, p.parent
+            while p != p.parent and not p.is_dir():
+                p = p.parent
+            win = to_win(str(p))
+            if p.is_dir() and re.match(r"^[A-Za-z]:\\", win):
+                return win, name
+        except OSError:
+            pass
+    if hint == "rekordbox":
+        guess = _rekordbox_db_guess()
+        if guess:
+            return guess.rsplit("\\", 1)[0], "master.db"
+    return windows_known_folders().get("music", ""), ""
+
+
+@app.post("/api/pick-path")
+def pick_path(payload: PickPayload):
+    """Opens the real Windows folder/file dialog and returns the chosen Windows
+    path ({"path": ...}) or {"cancelled": true}. 501 when that isn't possible
+    (not WSL, interop switched off) -- the page then falls back to /api/browse."""
+    if not is_wsl() or not shutil.which("powershell.exe"):
+        raise HTTPException(501, "The Windows file dialog isn't available here.")
+    kind = "file" if payload.kind == "file" else "dir"
+    start_dir, start_name = _pick_start(payload.start, payload.hint)
+    vals = {
+        "STACKS_PICK_KIND": kind,
+        "STACKS_PICK_TITLE": payload.title or ("Choose a file" if kind == "file" else "Choose a folder"),
+        "STACKS_PICK_FILTER": payload.filter,
+        "STACKS_PICK_DIR": start_dir,
+        "STACKS_PICK_NAME": start_name,
+    }
+    env = dict(os.environ)
+    env.update(vals)
+    env["WSLENV"] = ":".join(list(vals) + ([env["WSLENV"]] if env.get("WSLENV") else []))
+    encoded = base64.b64encode(_PICK_PS.encode("utf-16-le")).decode("ascii")
+    try:
+        r = _subproc.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encoded],
+            capture_output=True, timeout=900, env=env, cwd="/mnt/c")
+    except _subproc.TimeoutExpired:
+        return {"cancelled": True}
+    except OSError:
+        raise HTTPException(501, "The Windows file dialog couldn't be started.")
+    for line in reversed(r.stdout.decode("utf-8", errors="replace").replace("\ufeff", "").splitlines()):
+        line = line.strip()
+        if line.startswith("OK|"):
+            return {"path": line[3:]}
+        if line == "CANCEL":
+            return {"cancelled": True}
+    raise HTTPException(501, "The Windows file dialog didn't answer.")
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Version / update check
+# ══════════════════════════════════════════════════════════════════════════
+_UPDATE_REPO   = "nitfumble/Pipeline-v1.0---Test"
+_UPDATE_TTL_S  = 6 * 3600
+_update_lock   = threading.Lock()
+
+
+_parse_version = cfgmod.parse_version
+
+
+# Test hook: STACKS_UPDATE_FEED=/path/to/releases.json makes the update check read that
+# file (same shape as GitHub's /releases response) instead of asking GitHub, so the
+# update flow can be exercised without publishing a release. Never set in normal use.
+_UPDATE_FEED = os.environ.get("STACKS_UPDATE_FEED", "")
+_RELEASE_CACHE_SCHEMA = 2       # bump when the cached release dict gains fields
+
+
+def _latest_release() -> Optional[dict]:
+    """Newest published STACKS release on GitHub, or None. Cached on disk for a few
+    hours (GitHub allows 60 anonymous requests/hour)."""
+    cache = _REPO / ".cache" / "update_check.json"
+    if not _UPDATE_FEED:
+        try:
+            c = json.loads(cache.read_text(encoding="utf-8"))
+            if (time.time() - float(c.get("ts", 0)) < _UPDATE_TTL_S and c.get("release")
+                    and c.get("schema") == _RELEASE_CACHE_SCHEMA):
+                return c["release"]
+        except (OSError, ValueError):
+            pass
+    if _UPDATE_FEED:
+        releases = json.loads(Path(_UPDATE_FEED).read_text(encoding="utf-8"))
+    else:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{_UPDATE_REPO}/releases?per_page=20",
+            headers={"User-Agent": f"STACKS/{APP_VERSION}", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            releases = json.load(resp)
+    best, best_v = None, None
+    for rel in releases:
+        v = _parse_version(rel.get("tag_name", ""))
+        if rel.get("draft") or rel.get("prerelease") or v is None:
+            continue
+        if best_v is None or v > best_v:
+            best, best_v = rel, v
+    if best is None:
+        return None
+    asset = next((a for a in best.get("assets", [])
+                  if re.fullmatch(r"STACKS-Setup.*\.exe", a.get("name", ""), re.I)), {})
+    release = {
+        "tag": best["tag_name"], "release_url": best.get("html_url", ""),
+        "installer_url": asset.get("browser_download_url", ""),
+        "installer_name": asset.get("name", ""),
+        "installer_size": asset.get("size") or 0,
+        "installer_digest": asset.get("digest") or "",      # "sha256:<hex>" (GitHub adds it on upload)
+        "notes": (best.get("body") or "")[:4000],
+        "published": best.get("published_at", ""),
+    }
+    if not _UPDATE_FEED:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"ts": time.time(), "schema": _RELEASE_CACHE_SCHEMA,
+                                         "release": release}), encoding="utf-8")
+        except OSError:
+            pass
+    return release
+
+
+@app.get("/api/update-check")
+def update_check(force: bool = False):
+    """Is a newer STACKS release published? Never raises: offline / rate-limited /
+    no release yet just means update_available=false. Respects updates.check_enabled
+    (the Settings checkbox) unless force=true ('Check now')."""
+    cfg = _cfg()
+    out = {"current": APP_VERSION, "update_available": False, "enabled": True}
+    if not force and not (cfg.raw.get("updates") or {}).get("check_enabled", True):
+        out["enabled"] = False
+        return out
+    if force:
+        try:
+            (_REPO / ".cache" / "update_check.json").unlink()
+        except OSError:
+            pass
+    try:
+        with _update_lock:
+            rel = _latest_release()
+    except Exception as e:        # offline, DNS, HTTP 403/404, bad JSON ...
+        out["error"] = "Couldn't reach GitHub to check for updates."
+        out["detail"] = str(e)[:200]
+        return out
+    if rel:
+        out.update(latest=rel["tag"].lstrip("v"), release_url=rel["release_url"],
+                   installer_url=rel["installer_url"], notes=rel.get("notes", ""),
+                   installer_size=rel.get("installer_size", 0), published=rel.get("published", ""))
+        cur, new = _parse_version(APP_VERSION), _parse_version(rel["tag"])
+        out["update_available"] = bool(cur and new and new > cur)
+    return out
+
+
+# ── One-click update: download the new installer, check it, start it, step aside ──
+_update_state = {"phase": "idle", "done": 0, "total": 0, "error": "", "version": ""}
+_update_lock_job = threading.Lock()
+_UPDATE_BUSY = ("downloading", "verifying", "launching", "closing")
+
+
+def _windows_temp_dir() -> Path:
+    """%TEMP% of the Windows user, as a WSL path (the installer must run from Windows)."""
+    r = _subproc.run(["cmd.exe", "/c", "echo %TEMP%"], capture_output=True, text=True, timeout=10)
+    t = r.stdout.strip()
+    if not t or t.startswith("%"):
+        raise RuntimeError("couldn't find the Windows temp folder")
+    w = _subproc.run(["wslpath", t], capture_output=True, text=True, timeout=10).stdout.strip()
+    if not w:
+        raise RuntimeError("couldn't translate the Windows temp folder")
+    return Path(w)
+
+
+def _update_set(**kw):
+    with _update_lock_job:
+        _update_state.update(kw)
+
+
+def _run_update(rel: dict):
+    import hashlib
+    try:
+        name = re.sub(r"[^\w.\-]", "_", rel.get("installer_name") or f"STACKS-Setup-{rel['tag'].lstrip('v')}.exe")
+        dest = _windows_temp_dir() / name
+        part = dest.with_suffix(dest.suffix + ".part")
+        req = urllib.request.Request(rel["installer_url"], headers={"User-Agent": f"STACKS/{APP_VERSION}"})
+        h = hashlib.sha256()
+        with urllib.request.urlopen(req, timeout=30) as resp, open(part, "wb") as f:
+            total = int(resp.headers.get("Content-Length") or rel.get("installer_size") or 0)
+            _update_set(total=total)
+            done = 0
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                done += len(chunk)
+                _update_set(done=done)
+
+        _update_set(phase="verifying")
+        digest = (rel.get("installer_digest") or "").lower()
+        size = int(rel.get("installer_size") or 0)
+        if digest.startswith("sha256:"):
+            if h.hexdigest() != digest.split(":", 1)[1]:
+                part.unlink(missing_ok=True)
+                raise RuntimeError("the downloaded installer doesn't match the release's checksum "
+                                   "(download damaged or tampered with). Nothing was changed.")
+        elif size and done != size:
+            part.unlink(missing_ok=True)
+            raise RuntimeError(f"the download is incomplete ({done} of {size} bytes). Nothing was changed.")
+        part.replace(dest)
+
+        if _pipeline_state["running"]:
+            raise RuntimeError("a pipeline stage started meanwhile. Run the update again when it's done "
+                               f"(the installer is saved at {to_win(dest)}).")
+        _update_set(phase="launching")
+        # Start-Process goes through ShellExecute, so Windows shows its permission (UAC)
+        # prompt; it returns once the installer has started -- or fails if the prompt
+        # was declined, in which case STACKS keeps running.
+        r = _subproc.run(["powershell.exe", "-NoProfile", "-Command",
+                          f"Start-Process -FilePath '{to_win(dest)}'"],
+                         capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise RuntimeError("the installer didn't start (was the Windows permission prompt declined?). "
+                               f"You can also run it yourself: {to_win(dest)}")
+
+        # The installer replaces STACKS' files: get out of its way. slskd too (it may
+        # update slskd.exe). The console window closes when the server exits, and the
+        # installer's "Launch STACKS now" box starts the new version.
+        _update_set(phase="closing")
+        slskd_stop()
+        threading.Timer(3.0, lambda: os._exit(0)).start()
+    except Exception as e:
+        _update_set(phase="error", error=str(e)[:400])
+
+
+@app.post("/api/update/install")
+def update_install():
+    """Download the newest release's installer, verify it, start it and shut STACKS down."""
+    if _pipeline_state["running"]:
+        raise HTTPException(409, "A pipeline stage is running. Update when it has finished.")
+    with _update_lock_job:
+        if _update_state["phase"] in _UPDATE_BUSY:
+            return dict(_update_state)
+    try:
+        (_REPO / ".cache" / "update_check.json").unlink()
+    except OSError:
+        pass
+    try:
+        rel = _latest_release()
+    except Exception:
+        raise HTTPException(502, "Couldn't reach GitHub to download the update. Check your internet connection.")
+    cur = _parse_version(APP_VERSION)
+    new = _parse_version(rel["tag"]) if rel else None
+    if not (rel and cur and new and new > cur):
+        raise HTTPException(409, "STACKS is already up to date.")
+    if not rel.get("installer_url"):
+        raise HTTPException(404, "This release has no installer attached yet. Try again later, or use the release page.")
+    _update_set(phase="downloading", done=0, total=int(rel.get("installer_size") or 0),
+                error="", version=rel["tag"].lstrip("v"))
+    threading.Thread(target=_run_update, args=(rel,), daemon=True).start()
+    return dict(_update_state)
+
+
+_BOOT_ID = os.urandom(8).hex()     # new on every server start (restart / update)
+
+
+@app.get("/api/version")
+def version_info():
+    """Open pages poll this: a changed boot_id means the server restarted (possibly as a
+    new version), so the page they're showing may be out of date."""
+    return {"version": APP_VERSION, "boot_id": _BOOT_ID}
+
+
+@app.get("/api/update/status")
+def update_status():
+    with _update_lock_job:
+        return dict(_update_state)
 
 
 # ══════════════════════════════════════════════════════════════════════════
 # Tracks / Clusters (Part 1)
 # ══════════════════════════════════════════════════════════════════════════
+def _tags_mtime(cfg: Config):
+    p = cfg.paths.playlists / "tags.json" if cfg.paths.playlists else None
+    return p.stat().st_mtime if p and p.exists() else None
+
+
+def _naming_inputs(cfg: Config, paths: list, bpm_by_path: dict):
+    """Per-track genre lists, vibe tags and BPMs (in `paths` order) for cluster_naming."""
+    tags = _load_tags_json(cfg)
+    genres, vibes, bpms = [], [], []
+    for p in paths:
+        t = tags.get(p) or {}
+        g = t.get("genre") or []
+        if isinstance(g, str):
+            g = [g]
+        if not g and bpm_by_path.get(p, {}).get("genre"):
+            g = [bpm_by_path[p]["genre"]]        # clusters.json's single top genre
+        genres.append([_strip_genre(x) for x in g if x])
+        vibes.append(list(t.get("mood") or []) + list(t.get("danceability") or []))
+        bpms.append((bpm_by_path.get(p) or {}).get("bpm"))
+    return genres, vibes, bpms
+
+
 def _load_clusters_json(cfg: Config):
     clusters_json = cfg.paths.playlists / "clusters.json" if cfg.paths.playlists else None
     if not clusters_json or not clusters_json.exists():
         return {}, []
-    mtime = clusters_json.stat().st_mtime
+    mtime = (clusters_json.stat().st_mtime, _tags_mtime(cfg))
     if _clusters_cache["mtime"] == mtime:
         return _clusters_cache["by_path"], _clusters_cache["clusters"]
     data = json.loads(clusters_json.read_text(encoding="utf-8"))
     rows = data.get("tracks", [])
     by_path = {r["path"]: r for r in rows}
 
+    paths = [r["path"] for r in rows]
+    genres, vibes, bpms = _naming_inputs(cfg, paths, by_path)
+    named = name_clusters([r["cluster"] for r in rows], genres, bpms, vibes)
+
     ids = sorted({r["cluster"] for r in rows if r["cluster"] != -1})
     clusters = []
     for idx, cid in enumerate(ids):
-        members = [r for r in rows if r["cluster"] == cid]
-        top_genre = members[0]["genre"] if members else None
+        n = named.get(cid, {})
         clusters.append({
             "id": cid,
-            "name": top_genre or f"Cluster {cid}",
+            "name": n.get("name") or f"Cluster {cid + 1}",
             "color": CLUSTER_PALETTE[idx % len(CLUSTER_PALETTE)],
-            "size": len(members),
+            "size": n.get("size", 0),
+            "top_genres": n.get("genres", []),
+            "bpm_median": n.get("bpm_median"),
         })
     noise_n = sum(1 for r in rows if r["cluster"] == -1)
     clusters.append({"id": -1, "name": "Unclassified", "color": NOISE_COLOR, "size": noise_n})
@@ -399,9 +897,8 @@ def _row_to_track(row: sqlite3.Row, cluster_lookup: dict,
         "y": c["y"] if c else 0.0,
         "danceability": round(d["danceability"] * 100, 1) if d.get("danceability") is not None else None,
         "party_score": round(d["party_score"] * 100, 1) if d.get("party_score") is not None else None,
-        "sp_energy": d.get("sp_energy"),
-        "sp_danceability": d.get("sp_danceability"),
-        "sp_playcount": d.get("sp_playcount"),
+        # Spotify's 0-100 popularity (ledger; pipeline_00 / sp_popularity.py fill it). Not a play count.
+        "sp_popularity": entry.get("sp_popularity"),
         "vocals_prob": d.get("vocals_prob"),
         "rating": d.get("rating") or 0,
         "preference_score": round(d["preference_score"] * 100, 1) if d.get("preference_score") is not None else None,
@@ -434,7 +931,7 @@ def _row_to_track(row: sqlite3.Row, cluster_lookup: dict,
 def _fetch_all_tracks(cfg: Config) -> list:
     music_db = cfg.paths.music_db
     if not music_db or not music_db.exists():
-        raise HTTPException(503, f"music.db not found at {music_db} — run pipeline_01 first.")
+        raise HTTPException(503, _no_library_msg(music_db))
     cluster_lookup, _ = _load_clusters_json(cfg)
     tags_lookup = _load_tags_json(cfg)
     ledger = _load_ledger(cfg)
@@ -588,7 +1085,7 @@ def set_track_rating(payload: _RatingPayload):
     _require_configured(cfg)
     music_db = cfg.paths.music_db
     if not music_db or not music_db.exists():
-        raise HTTPException(503, "music.db not found")
+        raise HTTPException(503, _no_library_msg(music_db))
     with sqlite3.connect(str(music_db)) as con:
         con.execute("UPDATE tracks SET rating=? WHERE path=?", (payload.rating, payload.track_id))
     return {"ok": True}
@@ -600,7 +1097,7 @@ def get_track(track_id: str):
     _require_configured(cfg)
     music_db = cfg.paths.music_db
     if not music_db or not music_db.exists():
-        raise HTTPException(503, f"music.db not found at {music_db}")
+        raise HTTPException(503, _no_library_msg(music_db))
     cluster_lookup, _ = _load_clusters_json(cfg)
     tags_lookup = _load_tags_json(cfg)
     ledger = _load_ledger(cfg)
@@ -612,7 +1109,7 @@ def get_track(track_id: str):
     finally:
         conn.close()
     if row is None:
-        raise HTTPException(404, f"no track at path: {track_id}")
+        raise HTTPException(404, "That track isn't in your library (any more).")
     return _row_to_track(row, cluster_lookup, tags_lookup, ledger, classifier)
 
 
@@ -634,6 +1131,20 @@ def get_umap_projections():
     import json as _json
     data = _json.loads(proj_path.read_text(encoding="utf-8"))
     return {"available": True, **data}
+
+
+@app.get("/api/umap/3d")
+def get_umap_3d():
+    """3D layout for the Library Map's 3D view (written by the Cluster stage)."""
+    cfg = _cfg()
+    _require_configured(cfg)
+    p = Path(cfg.paths.music_db).parent / "umap_3d.json"
+    if not p.exists():
+        return {"available": False}
+    try:
+        return {"available": True, **json.loads(p.read_text(encoding="utf-8"))}
+    except Exception:
+        return {"available": False}
 
 
 def _load_embeddings(cfg: Config) -> dict:
@@ -681,17 +1192,17 @@ def get_audio(track_id: str):
     _require_configured(cfg)
     music_db = cfg.paths.music_db
     if not music_db or not music_db.exists():
-        raise HTTPException(503, "music.db not found")
+        raise HTTPException(503, _no_library_msg(music_db))
     conn = sqlite3.connect(str(music_db))
     try:
         row = conn.execute("SELECT path FROM tracks WHERE path = ?", (track_id,)).fetchone()
     finally:
         conn.close()
     if not row:
-        raise HTTPException(404, f"track not in library: {track_id}")
+        raise HTTPException(404, "That track isn't in your library (any more).")
     audio_path = to_path(row[0])
     if not audio_path.exists():
-        raise HTTPException(404, f"audio file not found on disk: {audio_path}")
+        raise HTTPException(404, f"The audio file is missing: {to_win(audio_path)} (moved or deleted?)")
     import mimetypes as _mt
     mime = _mt.guess_type(str(audio_path))[0] or "application/octet-stream"
     return FileResponse(str(audio_path), media_type=mime)
@@ -706,17 +1217,17 @@ async def get_waveform(track_id: str):
     _require_configured(cfg)
     music_db = cfg.paths.music_db
     if not music_db or not music_db.exists():
-        raise HTTPException(503, "music.db not found")
+        raise HTTPException(503, _no_library_msg(music_db))
     conn = sqlite3.connect(str(music_db))
     try:
         row = conn.execute("SELECT path FROM tracks WHERE path = ?", (track_id,)).fetchone()
     finally:
         conn.close()
     if not row:
-        raise HTTPException(404, "track not found")
+        raise HTTPException(404, "That track isn't in your library (any more).")
     audio_path = to_path(row[0])
     if not audio_path.exists():
-        raise HTTPException(404, "audio file not found")
+        raise HTTPException(404, "The audio file is missing (moved or deleted?).")
     import hashlib
     cache_dir = cfg.paths.db / "waveforms"
     cache_dir.mkdir(exist_ok=True)
@@ -971,30 +1482,71 @@ def open_slskd_config():
     cfg = _cfg()
     _require_configured(cfg)
     p = _find_slskd_config_path(cfg)
-    if not p or not p.exists():
-        raise HTTPException(404, "slskd.yml not found")
-    _subproc.Popen(["notepad.exe", str(p)])
-    return {"opened": str(p)}
+    if not p:
+        raise HTTPException(404, "STACKS couldn't find where slskd keeps its settings. Set "
+                                 "\"slskd.config_file\" in config.json to the full path of slskd.yml.")
+    if not p.exists():
+        # slskd hasn't been launched from STACKS yet -- write the managed settings now so
+        # there's something real to look at (the same file Launch would write).
+        _write_slskd_yml(p, cfg)
+    # notepad.exe is a Windows program: it needs C:\... not /mnt/c/... (a WSL path makes it
+    # open a blank "new file" instead).
+    win = to_win(p)
+    _subproc.Popen(["notepad.exe", win])
+    return {"opened": win}
+
+
+def _slskd_exe(cfg) -> Path:
+    """slskd.exe: in the library's slskd/ folder if someone put one there, else the
+    copy the installer downloads next to the code."""
+    for base in (cfg.paths.slskd, Path(__file__).resolve().parent / "slskd"):
+        if base and (base / "slskd.exe").exists():
+            return base / "slskd.exe"
+    return cfg.paths.slskd / "slskd.exe"
 
 
 @app.get("/api/slskd/status")
 def slskd_status():
     cfg = _cfg()
     url = cfg.raw.get("slskd", {}).get("url", "http://127.0.0.1:5030")
-    exe = cfg.paths.slskd / "slskd.exe"
+    exe = _slskd_exe(cfg)
+    running = _slskd_running(url)
+    ui_ready, soulseek = (_slskd_readiness(url) if running else (False, None))
     return {
-        "running":     _slskd_running(url),
+        "running":     running,
+        "ui_ready":    ui_ready,     # web page served: safe to open the tab
+        "soulseek":    soulseek,     # e.g. "Connected, LoggedIn" (None = unknown)
         "url":         url,
         "browser_url": url.replace("127.0.0.1", "localhost"),
         "exe_present": exe.exists(),
     }
 
 
+def _slskd_readiness(url: str) -> tuple:
+    """(ui_ready, soulseek_state). The API answers a moment before the web page is
+    served, and slskd logs in to the Soulseek network after that; opening the tab
+    or starting searches too early gave 'page not found' / no results."""
+    import urllib.request, urllib.error
+    ui_ready = False
+    try:
+        with urllib.request.urlopen(url + "/", timeout=3) as r:
+            ui_ready = r.status == 200
+    except Exception:
+        pass
+    state = None
+    try:
+        with urllib.request.urlopen(url + "/api/v0/server", timeout=3) as r:
+            state = (json.loads(r.read().decode("utf-8") or "{}") or {}).get("state")
+    except Exception:
+        pass               # login on (401) or older slskd: unknown, not "down"
+    return ui_ready, state
+
+
 @app.post("/api/slskd/launch")
 def slskd_launch():
     cfg  = _cfg()
     url  = cfg.raw.get("slskd", {}).get("url", "http://127.0.0.1:5030")
-    exe  = cfg.paths.slskd / "slskd.exe"
+    exe  = _slskd_exe(cfg)
 
     if not exe.exists():
         zip_path = _find_slskd_zip(cfg.paths.slskd)
@@ -1002,8 +1554,8 @@ def slskd_launch():
             _extract_slskd_zip(zip_path, cfg.paths.slskd)
         if not exe.exists():
             raise HTTPException(404,
-                f"slskd.exe not found at {to_win(exe)}. "
-                "Place slskd.exe in the slskd/ folder inside your library root.")
+                "STACKS can't find slskd (the Soulseek downloader). Run the STACKS installer again to "
+                f"repair it, or copy slskd.exe into {to_win(cfg.paths.slskd)}.")
 
     if _slskd_running(url):
         return {"ok": True, "already_running": True, "url": url}
@@ -1012,8 +1564,8 @@ def slskd_launch():
     cfg_path = _find_slskd_config_path(cfg)
     if cfg_path is None:
         raise HTTPException(500,
-            "Could not locate slskd config directory. "
-            "Set slskd.config_file in config.json to the full path of slskd.yml.")
+            "STACKS couldn't find where slskd keeps its settings. Set \"slskd.config_file\" in "
+            "config.json to the full path of slskd.yml.")
     _write_slskd_yml(cfg_path, cfg)
 
     # Launch via PowerShell Start-Process so the exe runs as a proper detached
@@ -1041,6 +1593,83 @@ def slskd_stop():
     except Exception:
         pass
     return {"ok": True}
+
+
+class _SlskMovePayload(BaseModel):
+    from_dir: str          # the old Soulseek download folder (Windows form, as shown)
+
+
+@app.post("/api/soulseek/move")
+def soulseek_move(payload: _SlskMovePayload):
+    """Move everything in the old Soulseek download folder into the current one (after the
+    folder was changed in Settings), and repoint db/slsk_processed.json -- it lists
+    already-handled files by absolute path, and without the rewrite sp2slsk would treat
+    every moved file as new. Name clashes are left where they are and reported."""
+    cfg = _cfg()
+    _require_configured(cfg)
+    src = to_path(payload.from_dir.strip()) if payload.from_dir.strip() else None
+    dst = cfg.paths.soulseek
+    if not src or not dst:
+        raise HTTPException(400, "Both the old and the new Soulseek folder are needed.")
+    src_w, dst_w = to_win(src), to_win(dst)
+    if src_w.lower() == dst_w.lower():
+        return {"moved": 0, "skipped": [], "skipped_count": 0, "processed_rewritten": 0}
+    if dst_w.lower().startswith(src_w.lower().rstrip("\\") + "\\"):
+        raise HTTPException(400, f"The new folder {dst_w} is inside the old one; move the files yourself.")
+    url = cfg.raw.get("slskd", {}).get("url", "http://127.0.0.1:5030")
+    if _slskd_running(url):
+        raise HTTPException(409, "slskd is running and may still be writing into the old folder. Stop it first.")
+    if not src.exists():
+        return {"moved": 0, "skipped": [], "skipped_count": 0, "processed_rewritten": 0}
+
+    # Hold the pipeline lock for the duration: no stage may start reading either folder mid-move.
+    with _pipeline_lock:
+        if _pipeline_state["running"]:
+            raise HTTPException(409, "A pipeline stage is running. Wait for it to finish, then move the files.")
+        _pipeline_state["running"] = True
+        _pipeline_state["stage"] = "move soulseek files"
+    moved, skipped = 0, []
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in sorted(p for p in src.rglob("*") if p.is_file()):
+            target = dst / f.relative_to(src)
+            if target.exists():
+                skipped.append(to_win(f))
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), str(target))
+            moved += 1
+
+        rewritten = 0
+        processed = cfg.paths.db / "slsk_processed.json"
+        if processed.exists():
+            old_pre, new_pre = str(src).rstrip("/") + "/", str(dst).rstrip("/") + "/"
+            items = json.loads(processed.read_text(encoding="utf-8"))
+            out = []
+            for s in items:
+                if isinstance(s, str) and s.startswith(old_pre):
+                    s = new_pre + s[len(old_pre):]
+                    rewritten += 1
+                out.append(s)
+            if rewritten:
+                atomic_write_json(processed, sorted(set(out)))
+
+        # Tidy up: remove now-empty subfolders, and the old folder itself if nothing is left.
+        for d in sorted((p for p in src.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        try:
+            src.rmdir()
+        except OSError:
+            pass
+    finally:
+        with _pipeline_lock:
+            _pipeline_state["running"] = False
+            _pipeline_state["stage"] = None
+    return {"moved": moved, "skipped": skipped[:20], "skipped_count": len(skipped),
+            "processed_rewritten": rewritten}
 
 
 def _sp_token_cache_path(cfg) -> Path:
@@ -1277,10 +1906,11 @@ _STAGE_SCRIPTS = {
     "cluster":  "pipeline_02_cluster.py",
     "tag":      "pipeline_03_tag.py",
     "sp2slsk":  "sp2slsk.py",
+    "popularity": "sp_popularity.py",
 }
 _STAGE_ID_MAP = {
     "p00": "download", "p01": "embed", "p02": "cluster", "p03": "tag",
-    "sp2slsk": "sp2slsk",
+    "sp2slsk": "sp2slsk", "sp_popularity": "popularity",
 }
 
 _pipeline_lock = threading.Lock()
@@ -1317,13 +1947,15 @@ def pipeline_run(payload: _RunPayload):
     stage_name = _STAGE_ID_MAP.get(payload.stage, payload.stage)
     script = _STAGE_SCRIPTS.get(stage_name)
     if not script:
-        raise HTTPException(400, f"unknown stage '{payload.stage}'")
+        raise HTTPException(400, f"STACKS doesn't know a pipeline stage called '{payload.stage}'.")
     script_path = _REPO / script
     if not script_path.exists():
-        raise HTTPException(404, f"script not found: {script}")
+        raise HTTPException(404, f"A STACKS file is missing ({script}). Run the STACKS installer again to repair the install.")
+    if _update_state["phase"] in _UPDATE_BUSY:
+        raise HTTPException(409, "STACKS is installing an update and will close shortly.")
     with _pipeline_lock:
         if _pipeline_state["running"]:
-            raise HTTPException(409, "a stage is already running")
+            raise HTTPException(409, "Another pipeline stage is still running. Wait for it to finish, or stop it first.")
         _pipeline_state["running"]   = True
         _pipeline_state["stage"]     = stage_name
         _pipeline_state["log"]       = []
@@ -1334,6 +1966,18 @@ def pipeline_run(payload: _RunPayload):
     cmd = [py, str(script_path), "--no-interactive"] + payload.args
 
     def _reader():
+        # Stream the output to "<start>_<stage>.partial.log" as it arrives. The
+        # finished log used to exist only in memory until the process ended, so a
+        # server/WSL shutdown mid-run (it happened on 18 Sep) lost the whole log.
+        _partial = None
+        _partial_path = None
+        try:
+            _pdir = _cfg().paths.logs
+            _pdir.mkdir(parents=True, exist_ok=True)
+            _partial_path = _pdir / f"{datetime.now().strftime('%Y%m%dT%H%M%S')}_{stage_name}.partial.log"
+            _partial = open(_partial_path, "w", encoding="utf-8", buffering=1)
+        except Exception:
+            _partial = None
         try:
             proc = _subproc.Popen(
                 cmd, cwd=str(_REPO),
@@ -1343,6 +1987,9 @@ def pipeline_run(payload: _RunPayload):
             for line in proc.stdout:
                 with _pipeline_lock:
                     _pipeline_state["log"].append(line.rstrip())
+                if _partial:
+                    try: _partial.write(line.rstrip() + "\n")
+                    except Exception: _partial = None
             proc.wait()
             rc = proc.returncode
         except Exception as e:
@@ -1358,6 +2005,12 @@ def pipeline_run(payload: _RunPayload):
             with _pipeline_lock:
                 _lines = list(_pipeline_state["log"])
             (_log_dir / log_fname).write_text("\n".join(_lines), encoding="utf-8")
+            if _partial:
+                _partial.close()
+                _partial = None
+            if _partial_path is not None:      # the finished log supersedes the streamed copy
+                try: _partial_path.unlink()
+                except Exception: pass
             retention = getattr(_cfg().logging, "log_retention_sessions", 10)
             existing = sorted(_log_dir.glob(f"*_{stage_name}.log"), key=lambda p: p.stat().st_mtime)
             for old in existing[:-retention]:
@@ -1392,15 +2045,19 @@ def pipeline_status():
             "running":         _pipeline_state["running"],
             "stage":           _pipeline_state["stage"],
             "exit_code":       _pipeline_state["exit_code"],
+            "log_file":        _pipeline_state.get("log_file", ""),
             "log_lines":       len(_pipeline_state["log"]),
             "pipeline_python": _pipeline_python(cfg),
         }
 
 
 @app.get("/api/pipeline/events")
-def pipeline_events():
+def pipeline_events(start: int = 0):
+    """Server-sent events for the running stage. `start` = number of log lines the
+    client already has, so a reconnect continues instead of replaying the log."""
     def _generate():
-        seen = 0
+        seen = max(0, start)
+        idle = 0
         while True:
             with _pipeline_lock:
                 log      = _pipeline_state["log"]
@@ -1410,10 +2067,15 @@ def pipeline_events():
             while seen < len(log):
                 yield f"data: {json.dumps({'line': log[seen]})}\n\n"
                 seen += 1
+                idle = 0
             if not running:
                 yield f"data: {json.dumps({'done': True, 'exit_code': rc, 'log_file': log_file})}\n\n"
                 return
             time.sleep(0.15)
+            idle += 1
+            if idle >= 100:           # ~15 s of silence: send a comment so proxies / idle
+                yield ": keepalive\n\n"   # timers don't drop a long, quiet stage's connection
+                idle = 0
 
     return StreamingResponse(
         _generate(),
@@ -1483,7 +2145,7 @@ def export_m3u8(payload: _ExportM3u8Payload):
     playlist_dir.mkdir(parents=True, exist_ok=True)
     music_db = cfg.paths.music_db
     if not music_db or not music_db.exists():
-        return {"ok": False, "error": "music.db not found"}
+        return {"ok": False, "error": _no_library_msg(music_db)}
     conn = sqlite3.connect(str(music_db))
     conn.row_factory = sqlite3.Row
     try:
@@ -1559,10 +2221,32 @@ def get_cluster_methods():
     p = cfg.paths.playlists.parent / "db" / "cluster_methods.json"
     if not p.exists():
         return {"methods": {}}
+    clusters_json = cfg.paths.playlists / "clusters.json"
+    mtime = (p.stat().st_mtime, _tags_mtime(cfg),
+             clusters_json.stat().st_mtime if clusters_json.exists() else None)
+    if _methods_cache["mtime"] == mtime:
+        return _methods_cache["data"]
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return {"methods": {}}
+    # Name every variant's clusters ("House · Disco · 124 BPM") so the map legend and
+    # cluster filters say what's in them instead of "K-Means 3".
+    try:
+        by_path, _ = _load_clusters_json(cfg)
+        paths = data.get("paths", [])
+        genres, vibes, bpms = _naming_inputs(cfg, paths, by_path)
+        for m in data.get("methods", {}).values():
+            for v in m.get("variants", []):
+                a = v.get("assignments") or []
+                if len(a) != len(paths):
+                    continue
+                named = name_clusters(a, genres, bpms, vibes, fallback_prefix=m.get("label", "Cluster"))
+                v["names"] = {str(cid): d["name"] for cid, d in named.items()}
+    except Exception as e:                       # names are a nicety; never break the map
+        print(f"[cluster-methods] naming failed: {e}", flush=True)
+    _methods_cache.update({"mtime": mtime, "data": data})
+    return data
 
 
 @app.get("/api/pipeline/runs")
@@ -1655,8 +2339,18 @@ def get_library_stats():
 # Mounted LAST so it never shadows /api/* routes above. If web/ is missing
 # (e.g. a copy of the project that didn't include it), don't let that take
 # the whole server down -- /api/* should still work for debugging.
+class _UIFiles(StaticFiles):
+    """The web UI, with `Cache-Control: no-cache`: the browser re-checks the page on every
+    load (a cheap 304 via the ETag when nothing changed). Without it browsers cache
+    index.html heuristically, for days, and kept showing the old UI after an update."""
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 if WEB_DIR.exists() and any(WEB_DIR.iterdir()):
-    app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
+    app.mount("/", _UIFiles(directory=str(WEB_DIR), html=True), name="web")
 else:
     @app.get("/")
     def _missing_web():
