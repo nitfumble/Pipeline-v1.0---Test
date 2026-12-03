@@ -87,10 +87,14 @@ def variant_sig(title: str):
 
     texts = [g for g in re.findall(r'[(\[]([^)\]]*)[)\]]', title)]
     tail_used = False
-    if tail and not re.search(_BRACKETS, tail):
-        words = [w for w in re.findall(r'\w+', norm_title(tail)) if not w.isdigit()]
+    if tail:
+        # 'Outa Space - Video Edit [Remastered]': the tail's own words count too (the
+        # bracket groups are already in `texts`). Ignoring a tail with brackets made
+        # the exact file '(Video Edit Remastered)' look like another version.
+        core = re.sub(_BRACKETS, ' ', tail)
+        words = [w for w in re.findall(r'\w+', norm_title(core)) if not w.isdigit()]
         if words and words[-1] in _VARIANT_LAST_WORDS:
-            texts.append(tail)
+            texts.append(core)
             tail_used = True
 
     kinds, names = set(), set()
@@ -104,8 +108,9 @@ def variant_sig(title: str):
             tok = 'remaster' if tok == 'remastered' else tok
             if tok in _VARIANT_TYPES:
                 kinds.add(tok)
-            elif tok in _VARIANT_GENERIC or re.fullmatch(r'(19|20)\d\d', tok):
-                continue                      # no version info (years are compared elsewhere)
+            elif tok in _VARIANT_GENERIC or tok.isdigit():
+                continue                      # no version info: years (compared elsewhere),
+                                              # track numbers ('- 02 Title VIP'), BPMs ('135')
             else:
                 names.add(tok)
     head_src = head_text if tail_used else title
@@ -118,8 +123,11 @@ def same_version(a: str, b: str) -> bool:
     version of the song."""
     ka, na, ha = variant_sig(a)
     kb, nb, hb = variant_sig(b)
-    if ka != kb:
+    if ka - {'clean', 'dirty'} != kb - {'clean', 'dirty'}:   # a content rating, not a version
         return False
+    if na == nb:                      # identical version names ('(Walker & Royce Remix)' twice) --
+        return True                   # before the leak removal below, which drops them when the
+                                      # remixer is also a credited artist in one string's head
     na, nb = na - hb, nb - ha         # drop title words that leaked in from a raw filename
     if na == nb:
         return True
@@ -136,12 +144,17 @@ def conflicting_version(wanted_title: str, candidate_stem: str) -> bool:
     Asymmetric on purpose: a candidate with NO version marker is never a conflict
     (most files are named plainly; the duration gate catches wrong lengths), and
     'clean'/'dirty' alone is a content rating, not another version."""
-    kc, nc, _hc = variant_sig(candidate_stem)
-    _kw, _nw, hw = variant_sig(wanted_title)
-    kc = kc - {'clean', 'dirty'}
+    kc, nc, hc = variant_sig(candidate_stem)
+    kw, nw, hw = variant_sig(wanted_title)
+    kc = kc - {'clean', 'dirty'} - hw     # 'Gyaldem Dub': the kind word is the song's own name
     nc = nc - hw
     if not kc and not nc:
-        return False
+        # An explicit 'Original Mix' is the un-remixed song: a conflict when a named
+        # remix or another recording (dub, VIP, live ...) is wanted. (It is not one
+        # for 'Extended'/'Radio Edit': Beatport's Original Mix is often exactly the
+        # extended version, and the length check decides those.)
+        says_original = 'original' in _word_set(candidate_stem) and 'original' not in hw
+        return says_original and bool((nw - hc) or (kw & _STRONG_KINDS))
     return not same_version(wanted_title, candidate_stem)
 
 
@@ -211,7 +224,8 @@ def yt_candidate_ok(artist: str, title: str, cand_title: str) -> tuple:
         if sum(1 for w in names if has(w)) < need:
             return False, f"wanted version '{' '.join(sorted(names))}' not named"
 
-    strong = (kc & _STRONG_KINDS) - kw
+    # A kind word that is part of the song's own title ('Gyaldem Dub') is no other version.
+    strong = (kc & _STRONG_KINDS) - kw - hw
     if strong:
         return False, f"other version ({', '.join(sorted(strong))})"
 
@@ -220,6 +234,174 @@ def yt_candidate_ok(artist: str, title: str, cand_title: str) -> tuple:
     if extra and not (nc & nw):
         return False, f"other version ({' '.join(sorted(extra))})"
     return True, ""
+
+
+def _covers(title: str, text: str, whole: bool = False) -> bool:
+    """Are >= 80% of `title`'s own significant words (no version text, no track
+    numbers) whole words of `text`, or (whole=False) inside a run-together word of it?"""
+    text = _fold(text)
+    words = _word_set(text)
+    joined = re.sub(r'\W+', '', norm_title(text.replace('_', ' ')))
+    title = re.sub(r'\b(?:mix|dj|radio|club)\s+cut\b', ' ', title or '', flags=re.I)   # 'Mix Cut' = a length
+    head = _significant(variant_sig(_fold(title))[2])
+    # version words outside brackets ('Guacamole Original Mix') are no title words;
+    # versions are compared by same_version()
+    # nor are DJ-pool key/BPM tags ('Bend Down (Dirty) 12A 64')
+    head = [w for w in head if w not in _VARIANT_LAST_WORDS and not re.fullmatch(r'\d{1,2}[ab]', w)] or head
+    if not head:
+        return True
+    hit = sum(1 for w in head if w in words or (not whole and len(w) >= 5 and w in joined))
+    return hit >= max(1, -(-4 * len(head) // 5))
+
+
+# ── Soulseek: version identity vs length labels ──────────────────────────────
+# For DJ use the same recording in a LONGER form is preferred (Original / Extended
+# Mix over Spotify's radio edit), so these words describe a length, not another
+# recording. A remixer/editor name and the kinds below (dub, VIP, instrumental, ...)
+# are the identity and must match what was asked for.
+_LENGTH_KINDS = {'extended', 'radio', 'club', 'original', 'edit', 'remaster', 'clean', 'dirty'}
+_LENGTH_NAMES = {'video', 'full', 'album', 'single', 'main', 'short', 'long', 'ext', 'inch',
+                 'version', 'original', 'remastered', 'remaster', 'radio', 'extended', 'club', 'mix',
+                 'edit', 'cut', 'explicit', 'clean', 'dirty', 'vrs'}
+LENGTH_LABEL_WORDS = {'extended', 'ext', 'original', 'club', 'full'}   # "this is the long one"
+
+
+def version_identity(title: str, other_head=frozenset()) -> tuple:
+    """(kinds, names) that make a different RECORDING; length labels left out.
+    other_head: title words of the other string (a raw file name's leaked title)."""
+    k, n, h = variant_sig(_fold(title))
+    kinds = frozenset(k - _LENGTH_KINDS - h - other_head)
+    names = frozenset(w for w in n - h - other_head - _LENGTH_NAMES if not w.isdigit())
+    return kinds, names
+
+
+def soulseek_version_ok(artist: str, wanted: str, cand_stem: str) -> tuple:
+    """(ok, reason): does this file hold the wanted RECORDING (any length)?
+      'Title'              accepts 'Title (Original Mix)', '(Extended Mix)', '(Radio Edit)';
+                           rejects 'Title (X Remix)', '(Dub)', '(VIP)'.
+      'Title - X Remix'    accepts '(X Remix)', '(X Extended Remix)';
+                           rejects '(Original Mix)', '(Y Remix)'.
+    A plain file name ('Artist - Title.mp3') is fine unless a remix NAME is wanted."""
+    wanted, cand = _fold(wanted), _fold(cand_stem)
+    if version_word_unasked(artist, wanted, cand):
+        return False, "other version"
+    _kw, _nw, hw = variant_sig(wanted)
+    _kc, _nc, hc = variant_sig(cand)
+    kw, nw = version_identity(wanted, hc)
+    kc, nc = version_identity(cand, hw)
+    cw = _word_set(cand)
+    joined = re.sub(r'\W+', '', norm_title(cand.replace('_', ' ')))
+
+    def has(w):
+        return w in cw or (len(w) >= 5 and w in joined)
+
+    names_w = _significant(nw)
+    if names_w and sum(1 for w in names_w if has(w)) < max(1, -(-len(names_w) // 2)):
+        return False, "wanted version not named"
+    artist_w = _word_set(_fold(artist))
+    extra = {w for w in nc - nw - artist_w if len(w) > 2}
+    if extra and not (nc & nw):
+        return False, "other version"
+    if kc - kw:                                      # a dub / VIP / live ... not asked for
+        return False, "other version"
+    if kw - kc and (kc or nc):                       # a dub asked, another named version offered
+        return False, "other version"
+    # An explicit 'Original Mix' is the un-remixed recording: never a wanted remix/dub.
+    if (nw or kw) and 'original' in cw and 'original' not in hw and not (nc & nw):
+        return False, "other version"
+    return True, ""
+
+
+# A version word ANYWHERE in a file name -- not only in (...) -- names another
+# recording: '01._DJ_Zinc_and_Ms._Dynamite-Wile_Out_Vato_Gonzalez_Remix_.flac'.
+_OTHER_VERSION_WORDS = {'remix', 'rmx', 'rework', 'remake', 'revision', 'bootleg', 'flip', 'refix',
+                        'vip', 'dub', 'live', 'instrumental', 'acapella', 'cappella', 'mashup', 'cover',
+                        'karaoke', 'reprise'}
+# Words a clean file name may carry besides the artist and the title.
+_NAME_NOISE_WORDS = _LENGTH_NAMES | {'feat', 'featuring', 'ft', 'vs', 'and', 'the', 'with', 'www', 'com',
+                                     'net', 'org', 'pn', 'hq', 'bpm', 'kbps', 'prod', 'presents', 'pres'}
+
+
+def version_word_unasked(artist: str, title: str, stem: str) -> str:
+    """A remix/dub/VIP/... word in the file name that the wanted track doesn't have."""
+    extra = (_word_set(_fold(stem)) & _OTHER_VERSION_WORDS) - _word_set(_fold(f"{artist} {title}"))
+    return " ".join(sorted(extra))
+
+
+def name_explained(artist: str, title: str, stem: str) -> bool:
+    """Does the file name say nothing beyond the artist(s), the title and length labels
+    (track numbers, years, catalogue codes and hashes aside)? Required before a LONGER
+    file is taken as the long form: 'Alex Kenji - No Party (Original Mix)' for 'Alex
+    Party', '(Christian Loffler Revision)', '(Mike & Matty Show)' all say more."""
+    allowed = _word_set(_fold(f"{artist} {title}")) | _NAME_NOISE_WORDS
+    stem = _SITE_TAG.sub(" ", _fold(stem))
+    extra = {w for w in _word_set(stem) - allowed
+             if len(w) > 2 and not any(ch.isdigit() for ch in w)}
+    return not extra
+
+
+# '[www.dj-promo.org]', '- www.djsoundtop.com', '[www.slider.kz]'
+_SITE_TAG = re.compile(r'\[[^\]]*(?:www\.|\.com|\.org|\.net|\.kz)[^\]]*\]|\bwww\.\S+|\S+\.(?:com|org|net|kz)\b', re.I)
+
+
+def parse_stem(stem: str) -> tuple:
+    """(artist, title) of a raw file name as the source import reads it: no leading
+    track number, split at the first ' - ', else ('Unknown', stem)."""
+    parts = re.sub(r"^\d+[\s\-_.]+", "", stem or "").split(" - ", 1)
+    return (parts[0].strip(), parts[1].strip()) if len(parts) == 2 else ("Unknown", stem or "")
+
+
+def title_in_name(title: str, stem: str) -> bool:
+    """The library title's words, as WHOLE words, in a file name holding the same audio.
+    False = the library file is probably another song ('Storm' vs '1498618_Sandstorm',
+    'Raf' vs 'CucaRafa - Reservado'); subtitles and version text in the file name
+    ('De Indische Waterlelies _Afrikaan Beat_', 'House FM') don't matter."""
+    return _covers(title, stem, whole=True)
+
+
+def _is_unknown(artist: str) -> bool:
+    return (artist or "").strip().lower() in ("", "unknown", "various artists", "va")
+
+
+def same_song_words(q_artist: str, q_title: str, lib_artist: str, lib_title: str) -> bool:
+    """Two-way word check: is the query (a raw file parsed into artist/title, or a
+    Spotify track) the same SONG as this library entry? title_score() is a substring
+    score, so 'Rider On The Storm' matched a library 'Storm - Storm', and '02 - Like
+    Thiz' matched '02 Like Me, Watch Me' through the track number. Here the library
+    title's words must be in the query AND the query title's words in the library
+    name. With no parsed artist ('Unknown') the library artist must be in the query
+    too, unless the title alone is distinctive (3+ significant words)."""
+    q_text = f"{q_artist} {q_title}"
+    lib_text = f"{lib_artist} {lib_title}"
+    if not _covers(lib_title, q_text) or not _covers(q_title, lib_text):
+        return False
+    if _is_unknown(q_artist) and not _is_unknown(lib_artist) \
+            and len(_significant(variant_sig(_fold(lib_title))[2])) < 3:
+        prim = re.split(r',| & | x | feat\.? | ft\.? ', lib_artist, flags=re.I)[0]
+        aw = _significant(re.findall(r'\w+', norm_title(_fold(prim))))
+        qw = _word_set(_fold(q_text))
+        if aw and not any(w in qw for w in aw):
+            return False
+    return True
+
+
+_NAME_NOISE = re.compile(r'\[[^\]]*(www\.|\.com|\.kz|\.net)[^\]]*\]|\((original mix|original)\)'
+                         r'|\boriginal mix\b|\b(feat|ft|featuring)\b\.?', re.I)
+
+
+def name_key(stem: str) -> tuple:
+    """Spelling-independent key of a file name, for 'same file under another name':
+    'raxon-flow motion', '01-raxon-flow_motion-5dbdb103' and 'Raxon - Flow Motion'
+    all give ('flow', 'motion', 'raxon'). Accents, track numbers, scene hashes,
+    '(Original Mix)', 'feat.' and separators (- _ & x ,) don't count; version words
+    ('Extended Mix', 'Dub') do, so two versions keep different keys."""
+    s = _fold(stem or "").lower().replace('_', ' ')
+    s = re.sub(r'[-\s]([0-9a-f]{8})$', '', s)               # scene hash '-79646b65'
+    s = re.sub(r'^\s*[\[(]?\d{1,4}[\])]?\s*[-.]?\s*', '', s)  # leading track number
+    s = _NAME_NOISE.sub(' ', s)
+    s = re.sub(r'\s+&\s+|\s+x\s+|\s+and\s+', ' ', s)
+    words = re.findall(r'[a-z0-9]+', s)
+    return tuple(sorted(w for w in words if not (w.isdigit() and len(w) <= 2)))
 
 
 def ids_conflict(id_a, id_b) -> bool:
@@ -247,6 +429,14 @@ def guess_sp_track(stem: str, pool) -> tuple:
         if fuzz.partial_ratio(primary, fname) < 80 and score < 95:
             continue
         if not same_version(track["title"], stem):
+            continue
+        # The track's own title words must be in the file name ('William Kiss - Das
+        # Right' was guessed for a 'Spiller, … William Kiss - Groovejet' file).
+        if not _covers(track["title"], stem):
+            continue
+        # ...and both ways: 'Rider On The Storm' holds 'Storm', but isn't 'Storm - Storm'
+        qa, qt = parse_stem(stem.replace('_', ' '))
+        if not same_song_words(qa, qt, track["artist"], track["title"]):
             continue
         best, best_score = track, score
     return best, best_score

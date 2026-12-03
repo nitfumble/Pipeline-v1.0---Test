@@ -137,10 +137,10 @@ def new_tag_id(catalog: dict, section: str, name: str) -> str:
 
 
 def make_tag(section: str, name: str, *, tag_id=None, catalog=None, in_rb=True, sp_list=False,
-             role=None, auto_key=None) -> dict:
+             role=None, auto_key=None, add_prefix=True) -> dict:
     """A catalog tag with the section's defaults. `name` is the full RB name; a bare name
-    gets the section prefix ('Favorite' in Flag -> 'Flag - Favorite')."""
-    pre = section_prefix(section)
+    gets the section prefix ('Favorite' in Flag -> 'Flag - Favorite') unless add_prefix=False."""
+    pre = section_prefix(section) if add_prefix else ""
     full = name if (not pre or name.startswith(pre)) else pre + name
     auto = section in AUTO_SECTIONS
     return {
@@ -320,6 +320,7 @@ DEFAULTS = {
         "free_slot_only": True,
         "config_file": "",              # Phase D: templated path to slskd.yml
         "share_dirs": [],               # PROMPTED in Phase D
+        "share_library": False,         # Settings: also share the library audio folder
     },
 
     # ── download / quality gates (pipe00) ────────────────────────────────────────
@@ -579,7 +580,10 @@ class Config:
         return copy.deepcopy(self._catalog())
 
     def _catalog(self) -> dict:
-        return self._d["tags"]["catalog"]
+        tags = self._d.setdefault("tags", {})
+        if not isinstance(tags.get("catalog"), dict):     # built from an un-materialized dict
+            tags["catalog"] = normalize_catalog(default_tag_catalog())
+        return tags["catalog"]
 
     def catalog_tags(self, section=None, in_rb=None) -> list:
         """Catalog tags in catalog order (copies). `section` filters by section name
@@ -981,7 +985,7 @@ def _v1_to_v2(d: dict) -> dict:
 
     # Which v1 tags land in which section. Unknown v1 groups go to Flag (Extras), keeping
     # their own prefix -- v1 put every non-Set-Position manual group in Extras too.
-    picked = {s: [] for s in SECTIONS}           # section -> [(full name, sync)]
+    picked = {s: [] for s in SECTIONS}           # section -> [(full name, sync, add section prefix)]
     synced_any = False
     for gname, grp in mg.items():
         if not isinstance(grp, dict):
@@ -994,11 +998,11 @@ def _v1_to_v2(d: dict) -> dict:
             bare, sync = str(t["name"]).strip(), bool(t.get("sync"))
             synced_any = synced_any or sync
             if sec is None:
-                picked["Flag"].append((v1_prefix + bare, sync))
+                picked["Flag"].append((v1_prefix + bare, sync, False))
             else:
                 pre = section_prefix(sec) if sec in ("Floor", "Flag") else v1_prefix
                 full = bare if (pre and bare.startswith(pre)) else pre + bare
-                picked[sec].append((full, sync))
+                picked[sec].append((full, sync, True))
 
     for sec in SECTIONS:
         if sec in AUTO_SECTIONS:
@@ -1007,7 +1011,7 @@ def _v1_to_v2(d: dict) -> dict:
         dflt = {_norm_tag_name(t["name"]): t for t in dflt_by_sec[sec]}
         mine = {}
         extra = []
-        for full, sync in picked[sec]:
+        for full, sync, add_prefix in picked[sec]:
             key = _norm_tag_name(full)
             if key in mine or any(_norm_tag_name(x[0]) == key for x in extra):
                 continue                          # v1 allowed the same tag twice; keep one
@@ -1016,7 +1020,7 @@ def _v1_to_v2(d: dict) -> dict:
                 t["sp_list"] = sync
                 mine[key] = t
             else:
-                extra.append((full, sync))
+                extra.append((full, sync, add_prefix))
         # Tags the user kept: in the default (= their Rekordbox) order, then their own.
         sec_tags = [mine[k] for k in (_norm_tag_name(t["name"]) for t in dflt_by_sec[sec]) if k in mine]
         # v1 pipeline_03 always used these flags (hard-coded names), so keep them.
@@ -1024,8 +1028,14 @@ def _v1_to_v2(d: dict) -> dict:
             for t in dflt_by_sec[sec]:
                 if t.get("role") and _norm_tag_name(t["name"]) not in mine:
                     sec_tags.append(copy.deepcopy(t))
-        for full, sync in extra:
-            sec_tags.append(make_tag(sec, full, catalog={"tags": cat["tags"] + sec_tags}, sp_list=sync))
+        for full, sync, add_prefix in extra:
+            t = make_tag(sec, full, catalog={"tags": cat["tags"] + sec_tags}, sp_list=sync,
+                         add_prefix=add_prefix)
+            # One name per tag across the catalog (the ledger and Spotify go by name): a
+            # v1 tag that repeats one from another group was the same tag twice.
+            if _norm_tag_name(t["name"]) in {_norm_tag_name(x["name"]) for x in cat["tags"] + sec_tags}:
+                continue
+            sec_tags.append(t)
         cat["tags"] += sec_tags
 
     # Keep the config valid: past the 50-per-group Rekordbox limit, the last tags of a

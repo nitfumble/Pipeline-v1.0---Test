@@ -89,6 +89,53 @@ def is_wsl() -> bool:
         return False
 
 
+_LOOPBACK_RE = re.compile(r"//(127\.0\.0\.1|localhost)(?=[:/]|$)", re.I)
+
+
+def wsl_host_ip() -> str:
+    """The Windows host's IP as seen from a WSL2 VM in NAT mode (the default gateway);
+    '' outside WSL or when it can't be read."""
+    if not is_wsl():
+        return ""
+    try:
+        out = subprocess.run(["ip", "route", "show", "default"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0] == "default" and parts[1] == "via":
+            return parts[2]
+    return ""
+
+
+def windows_service_urls(url: str) -> list:
+    """Candidate URLs for a service running on Windows (slskd). From WSL2 in NAT mode
+    Windows' 127.0.0.1 is NOT reachable -- only the host IP is; in mirrored mode
+    127.0.0.1 works. So a loopback URL gets the host-IP form as a second candidate."""
+    cands = [url]
+    if _LOOPBACK_RE.search(url or ""):
+        ip = wsl_host_ip()
+        if ip:
+            cands.append(_LOOPBACK_RE.sub("//" + ip, url, count=1))
+    return cands
+
+
+def reachable_service_url(url: str, probe: str = "/", timeout: float = 2.0):
+    """First candidate from windows_service_urls() that answers HTTP at all (any status,
+    e.g. 401, counts as 'up'); None when nothing answers."""
+    import urllib.request, urllib.error
+    for cand in windows_service_urls(url):
+        try:
+            urllib.request.urlopen(cand.rstrip("/") + probe, timeout=timeout).close()
+            return cand
+        except urllib.error.HTTPError:
+            return cand
+        except Exception:
+            continue
+    return None
+
+
 def _run_win(args, timeout=8) -> str:
     """Run a Windows executable from WSL; stdout as text ('' on any failure)."""
     try:
@@ -208,6 +255,23 @@ def db_relink_track(conn, old_path, new_path) -> str:
                  (new, p.name, p.suffix.lower(), size_mb, old))
     conn.execute("UPDATE track_metadata SET track_path=? WHERE track_path=?", (new, old))
     return "moved"
+
+
+_last_progress = [None]
+
+
+def progress(pct: float, label: str = "") -> None:
+    """Real progress for the web UI: a 'STACKS_PROGRESS <pct> <label>' line that the app
+    takes out of the log (the UI used to add 0.5 % per log line and then sat at 99 % for
+    most of a long stage). Printed only when the app runs the stage (STACKS_PROGRESS=1);
+    repeated values are skipped."""
+    if os.environ.get("STACKS_PROGRESS") != "1":
+        return
+    p = max(0, min(100, int(pct)))
+    if _last_progress[0] == (p, label):
+        return
+    _last_progress[0] = (p, label)
+    print(f"STACKS_PROGRESS {p} {label}", flush=True)
 
 
 def atomic_write_text(path, text: str) -> None:

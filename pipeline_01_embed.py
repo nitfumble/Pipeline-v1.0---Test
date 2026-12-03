@@ -67,7 +67,7 @@ from mutagen.easyid3 import EasyID3
 from mutagen.id3 import ID3NoHeaderError
 
 # Canonical path handling — single source of truth (see dj_paths.py)
-from dj_paths import to_key as _norm, to_path, to_win, atomic_write_json, db_relink_track
+from dj_paths import to_key as _norm, to_path, to_win, atomic_write_json, db_relink_track, progress
 from config import load, resolve_model_dir
 from vibe import FEATURES_VERSION, V2_TRACK_COLUMNS, V2_META_COLUMNS
 
@@ -94,6 +94,8 @@ _parser.add_argument("--relink-dry-run", action="store_true",
 _parser.add_argument("--rescore-limit", type=int, default=None, metavar="N",
                      help="Re-score at most N tracks with old model scores this run "
                           "(default: all; 0 = skip re-scoring)")
+_parser.add_argument("--retry-rescore", action="store_true",
+                     help="Also retry tracks whose re-score failed before (unreadable/too short)")
 _args = _parser.parse_args()
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -349,6 +351,7 @@ For each file not yet in either DB:
   - INSERT OR IGNORE into both DBs (no tag writes)
 """
 print("\n── Stage 1: Register ──")
+progress(1, "Registering new files")
 
 conn_new = _open_db(NEW_DB)
 conn_old = conn_new          # single-library v1.0: one DB. Alias keeps dual-write helpers working.
@@ -364,11 +367,21 @@ def _reconcile_db_paths(conn, dry_run: bool = False) -> dict:
     with the same name (ignoring extension and punctuation):
       * that file already has its own row  -> the old row is a stale duplicate: delete it
       * that file has no row               -> re-point the row (embeddings stay attached)
-      * no such file anywhere              -> leave the row, report it (Stage 3 and the
-                                              clustering stage ignore rows without a file)
+      * no such file anywhere              -> the file was binned or deleted: when it has no
+                                              ledger entry either and its folder is there
+                                              (drive mounted), delete the row ('pruned');
+                                              otherwise leave it and report it
+    Before 1 Dec 2026 those rows stayed forever: 89 of them were counted as "file
+    missing" and "old vibe scores" by every later Cluster and Tag run.
     """
     import re, unicodedata
-    stats = {"missing": 0, "moved": 0, "merged": 0, "absent": 0}
+    stats = {"missing": 0, "moved": 0, "merged": 0, "absent": 0, "pruned": 0}
+    try:
+        _ledger_keys = set(load_ledger().keys()) if LEDGER.exists() else None
+    except Exception:                         # noqa: BLE001 -- unreadable ledger: prune nothing
+        _ledger_keys = None
+    if not _ledger_keys:                      # no / empty ledger: can't tell what was removed
+        _ledger_keys = None
     rows = [r[0] for r in conn.execute("SELECT path FROM tracks").fetchall()]
     missing = [p for p in rows if not to_path(p).exists()]
     stats["missing"] = len(missing)
@@ -389,13 +402,17 @@ def _reconcile_db_paths(conn, dry_run: bool = False) -> dict:
                 index.setdefault(_key(f.stem), []).append(f)
     ext_rank = {".flac": 0, ".wav": 1, ".aiff": 2, ".mp3": 3}
 
-    plan = []
+    plan, prune = [], []
     for p in missing:
         old = to_path(p)
         cands = [f for f in index.get(_key(old.stem), []) if f != old]
         if not cands:
-            stats["absent"] += 1
-            logging.info(f"DB row without file (no replacement found): {p}")
+            if _ledger_keys is not None and _norm(p) not in _ledger_keys and old.parent.is_dir():
+                prune.append(p)
+                logging.info(f"DB row of a removed file, pruned: {p}")
+            else:
+                stats["absent"] += 1
+                logging.info(f"DB row without file (no replacement found): {p}")
             continue
         cands.sort(key=lambda f: (f.parent != old.parent, ext_rank.get(f.suffix.lower(), 9)))
         plan.append((p, cands[0]))
@@ -403,19 +420,25 @@ def _reconcile_db_paths(conn, dry_run: bool = False) -> dict:
     registered = set(rows)
     for p, new in plan:
         stats["merged" if str(new) in registered else "moved"] += 1
+    stats["pruned"] = len(prune)
 
     if dry_run:
         for p, new in plan[:15]:
             print(f"    would re-point  {Path(p).name}  ->  {new.name}")
+        for p in prune[:15]:
+            print(f"    would remove    {Path(p).name}")
         return stats
 
-    if plan:
+    if plan or prune:
         bdir = NEW_ROOT / "backups" / "music_db"
         bdir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(str(NEW_DB), str(bdir / f"{NEW_DB.stem}_pre_relink_{datetime.now():%Y%m%d_%H%M%S}.db"))
         with conn:
             for p, new in plan:
                 db_relink_track(conn, p, new)
+            for p in prune:
+                conn.execute("DELETE FROM track_metadata WHERE track_path=?", (p,))
+                conn.execute("DELETE FROM tracks WHERE path=?", (p,))
     return stats
 
 
@@ -427,6 +450,7 @@ else:
     print(f"  DB rows without a file:  {_rc['missing']}")
     print(f"    re-pointed to the new file (e.g. .mp3 -> .flac):  {_rc['moved']}")
     print(f"    stale duplicates removed (file already has a row): {_rc['merged']}")
+    print(f"    removed: files no longer in the library (binned/deleted): {_rc['pruned']}")
     print(f"    no file anywhere (left in place, ignored downstream): {_rc['absent']}"
           + ("   [dry run - nothing changed]" if _args.relink_dry_run else ""))
 
@@ -575,6 +599,7 @@ if new_files:
         last_pct = -1
         for fut in tqdm(as_completed(futures), total=total_f, desc="  BPM/Key"):
             done_f += 1
+            progress(2 + 8 * done_f / max(1, total_f), "Reading BPM and key")
             pct = done_f * 100 // total_f
             if pct // 5 > last_pct // 5:
                 last_pct = pct
@@ -622,6 +647,7 @@ TF models run sequentially (cannot safely share GPU across processes).
 Commits every COMMIT_EVERY tracks. All errors logged.
 """
 print("\n── Stage 2: Scan ──")
+progress(10, "Analysing audio")
 
 MODEL_OUTPUTS = {
     # Binary classification — single label, softmax
@@ -692,13 +718,23 @@ print(f"  Scan fresh:           {len(to_scan)}")
 # Tracks whose scores come from older embed code (features_version < current):
 # re-scored in Stage 2b. Rows without a file can't be re-scored; they're left as
 # they are (and stay excluded from vibe tags).
+# A track whose re-score failed is marked features_version = -FEATURES_VERSION
+# ("tried with this version, couldn't"): not retried every run unless --retry-rescore.
+_failed_mark = -FEATURES_VERSION
+_rs_failed_before = conn_new.execute(
+    "SELECT COUNT(*) FROM tracks WHERE features_version = ?", (_failed_mark,)).fetchone()[0]
 _outdated = [
     r[0] for r in conn_new.execute(
         "SELECT t.path FROM tracks t JOIN track_metadata tm ON t.path = tm.track_path "
         "WHERE tm.embeddings IS NOT NULL AND COALESCE(t.features_version, 0) < ? "
-        "ORDER BY t.date_added DESC, t.path", (FEATURES_VERSION,)
+        + ("" if _args.retry_rescore else "AND COALESCE(t.features_version, 0) != ? ")
+        + "ORDER BY t.date_added DESC, t.path",
+        (FEATURES_VERSION,) if _args.retry_rescore else (FEATURES_VERSION, _failed_mark)
     ).fetchall()
 ]
+if _rs_failed_before and not _args.retry_rescore:
+    print(f"  {_rs_failed_before} tracks couldn't be re-scored earlier (see logs); "
+          "they keep their old scores. Run Embed with --retry-rescore to try them again.")
 to_rescore = [p for p in _outdated if to_path(p).exists()]   # DB path strings (the row key)
 _rescore_no_file = len(_outdated) - len(to_rescore)
 _rescore_total = len(to_rescore)
@@ -917,6 +953,7 @@ if to_scan:
     _scan_total = len(to_scan)
     _milestone  = max(1, _scan_total // 20)
     for i, path in enumerate(tqdm(to_scan, desc="  Scanning"), 1):
+        progress(10 + 75 * (i - 1) / max(1, _scan_total), f"Analysing audio {i}/{_scan_total}")
         if i == 1 or i % _milestone == 0 or i == _scan_total:
             tqdm.write(f"  [{i:>4}/{_scan_total}]  {path.name}")
         try:
@@ -1000,6 +1037,12 @@ elif to_rescore:
 
     def _rescore_flush(batch):
         for r in batch:
+            if not r.get("features_version"):
+                # A core head failed: keep ALL old values (embedding included, so it stays
+                # in the old space with its version) and just mark it tried.
+                conn_new.execute("UPDATE tracks SET features_version=? WHERE path=?",
+                                 (_failed_mark, r["path"]))
+                continue
             conn_new.execute(
                 f"UPDATE tracks SET {', '.join(c + '=?' for c in _rs_cols)} WHERE path=?",
                 [r.get(c) for c in _rs_cols] + [r["path"]])
@@ -1014,6 +1057,7 @@ elif to_rescore:
     _t0 = _time.time()
     _milestone = max(1, _n // 20)
     for i, db_path in enumerate(tqdm(to_rescore, desc="  Re-scoring"), 1):
+        progress(85 + 10 * (i - 1) / max(1, _n), f"Re-scoring {i}/{_n}")
         try:
             a16 = es.MonoLoader(filename=str(to_path(db_path)), sampleRate=MODEL_SR,
                                 resampleQuality=4)()
@@ -1029,6 +1073,8 @@ elif to_rescore:
             _rs_err += 1
             log_err(db_path, "RESCORE", e)
             tqdm.write(f"  ERR {Path(db_path).name}: {e}")
+            # Keep the old scores, but remember it was tried (not retried every run).
+            conn_new.execute("UPDATE tracks SET features_version=? WHERE path=?", (_failed_mark, db_path))
         if len(_batch) >= COMMIT_EVERY:
             _rescore_flush(_batch)
             _batch.clear()
@@ -1041,8 +1087,9 @@ elif to_rescore:
                        + f"  [{_el / i:.1f} s/track]")
     if _batch:
         _rescore_flush(_batch)
+    conn_new.commit()                                # failure marks too
 
-    _left_total = _rescore_total - _rs_ok
+    _left_total = _rescore_total - _rs_ok - _rs_err
     print(f"  Re-scored: {_rs_ok}   Errors: {_rs_err}"
           + (f"   Still to do: {_left_total} (next Embed run)" if _left_total else ""))
 
@@ -1059,6 +1106,7 @@ No Spotify IDs here — path is the join key.
 """
 
 print("\n── Stage 3: Ledger sync ──")
+progress(95, "Updating the ledger")
 
 if LEDGER.exists():
     with open(LEDGER, encoding="utf-8") as f:
@@ -1260,5 +1308,5 @@ for k in list(in_db_not_ledger)[:5]: print(f'  {Path(k).name}')
 conn.close()
 
 print("\n✓ Pipeline 01 complete.")
-print("  Next: pipeline_02_cluster.py")
+print("  Next: Cluster & Generate Playlists.")
 

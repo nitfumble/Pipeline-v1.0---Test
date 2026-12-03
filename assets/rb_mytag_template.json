@@ -1,0 +1,244 @@
+{
+  "version": 1,
+  "generated": "2026-11-30T09:16:20Z",
+  "source": {
+    "db_version": "6000",
+    "rb_version": "6.8.0",
+    "native_rows": 95
+  },
+  "table": "djmdMyTag",
+  "columns": [
+    {
+      "name": "ID",
+      "type": "VARCHAR(255)",
+      "notnull": false,
+      "default": null,
+      "pk": true
+    },
+    {
+      "name": "Seq",
+      "type": "INTEGER",
+      "notnull": false,
+      "default": "NULL",
+      "pk": false
+    },
+    {
+      "name": "Name",
+      "type": "VARCHAR(255)",
+      "notnull": false,
+      "default": "NULL",
+      "pk": false
+    },
+    {
+      "name": "Attribute",
+      "type": "INTEGER",
+      "notnull": false,
+      "default": "NULL",
+      "pk": false
+    },
+    {
+      "name": "ParentID",
+      "type": "VARCHAR(255)",
+      "notnull": false,
+      "default": "NULL",
+      "pk": false
+    },
+    {
+      "name": "UUID",
+      "type": "VARCHAR(255)",
+      "notnull": false,
+      "default": "NULL",
+      "pk": false
+    },
+    {
+      "name": "rb_data_status",
+      "type": "INTEGER",
+      "notnull": false,
+      "default": "0",
+      "pk": false
+    },
+    {
+      "name": "rb_local_data_status",
+      "type": "INTEGER",
+      "notnull": false,
+      "default": "0",
+      "pk": false
+    },
+    {
+      "name": "rb_local_deleted",
+      "type": "TINYINT(1)",
+      "notnull": false,
+      "default": "0",
+      "pk": false
+    },
+    {
+      "name": "rb_local_synced",
+      "type": "TINYINT(1)",
+      "notnull": false,
+      "default": "0",
+      "pk": false
+    },
+    {
+      "name": "usn",
+      "type": "BIGINT",
+      "notnull": false,
+      "default": "NULL",
+      "pk": false
+    },
+    {
+      "name": "rb_local_usn",
+      "type": "BIGINT",
+      "notnull": false,
+      "default": "NULL",
+      "pk": false
+    },
+    {
+      "name": "created_at",
+      "type": "DATETIME",
+      "notnull": true,
+      "default": null,
+      "pk": false
+    },
+    {
+      "name": "updated_at",
+      "type": "DATETIME",
+      "notnull": true,
+      "default": null,
+      "pk": false
+    }
+  ],
+  "tag_row": {
+    "ID": {
+      "format": "uint32_decimal_string",
+      "random": true,
+      "unique": true,
+      "observed_min_bits": 25,
+      "observed_max_bits": 32
+    },
+    "Seq": {
+      "format": "append_contiguous_per_parent",
+      "start": 1
+    },
+    "Name": {
+      "format": "text"
+    },
+    "Attribute": {
+      "value": 0
+    },
+    "ParentID": {
+      "format": "group_id"
+    },
+    "UUID": {
+      "format": "uuid4_lowercase",
+      "unique": true
+    },
+    "rb_data_status": {
+      "value": 0
+    },
+    "rb_local_data_status": {
+      "value": 0
+    },
+    "rb_local_deleted": {
+      "value": 0
+    },
+    "rb_local_synced": {
+      "value": 0
+    },
+    "usn": {
+      "value": null
+    },
+    "rb_local_usn": {
+      "format": "local_update_count_after_increment"
+    },
+    "created_at": {
+      "format": "utc_ms",
+      "pattern": "YYYY-MM-DD HH:MM:SS.mmm +00:00",
+      "regex": "\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d{3} \\+00:00"
+    },
+    "updated_at": {
+      "format": "same_as_created_at"
+    }
+  },
+  "group_row": {
+    "experimental": true,
+    "note": "Group rows of the source library may not have been written by rekordbox; STACKS only creates a group when a library has fewer than max_groups.",
+    "ID": {
+      "format": "small_int_string"
+    },
+    "UUID": {
+      "format": "same_as_ID"
+    },
+    "Seq": {
+      "format": "same_as_ID"
+    },
+    "Attribute": {
+      "value": 1
+    },
+    "ParentID": {
+      "value": "root"
+    },
+    "rb_data_status": {
+      "value": 0
+    },
+    "rb_local_data_status": {
+      "value": 0
+    },
+    "rb_local_deleted": {
+      "value": 0
+    },
+    "rb_local_synced": {
+      "value": 0
+    },
+    "usn": {
+      "value": null
+    }
+  },
+  "song_mytag_row": {
+    "observed_rows": 2,
+    "ID": {
+      "format": "uuid4_lowercase"
+    },
+    "UUID": {
+      "format": "uuid4_lowercase_own"
+    },
+    "TrackNo": {
+      "value": null
+    },
+    "created_at": {
+      "format": "utc_ms"
+    },
+    "updated_at": {
+      "format": "same_as_created_at"
+    },
+    "rb_data_status": {
+      "value": 0
+    },
+    "rb_local_data_status": {
+      "value": 0
+    },
+    "rb_local_deleted": {
+      "value": 0
+    },
+    "rb_local_synced": {
+      "value": 0
+    },
+    "usn": {
+      "value": null
+    }
+  },
+  "usn_recipe": {
+    "increment_per_row": 1,
+    "contiguous": true,
+    "row_usn": "counter_after_increment",
+    "tables_changed": [
+      "djmdMyTag",
+      "agentRegistry"
+    ]
+  },
+  "limits": {
+    "max_groups": 4,
+    "max_tags_per_group": 50,
+    "observed_groups": 4,
+    "observed_max_tags_in_a_group": 50
+  }
+}

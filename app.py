@@ -22,12 +22,13 @@ KNOWN GAPS (unchanged from Part 1 — see chat, not re-explaining here):
 
 WIZARD SCOPE — deliberately smaller than config.py's CLI `--init`:
   - covers: library_root, rekordbox enabled+master_db, spotify creds, slskd
-    creds — the same fields run_init() calls "essentials".
-  - does NOT cover the custom tag-group editor (Stage 3 of run_init). New
-    installs get tags.use_defaults=True (the Floor/Situation/Flag set from
-    config.template.json). Anyone who wants custom groups still edits
-    config.json by hand for now — flagging this as a deliberate cut, not an
-    oversight.
+    creds — the same fields run_init() calls "essentials" — plus the Spotify
+    tag lists / STACKS smart playlists switches.
+  - the tag list (tags.catalog) has its own editor: GET/POST /api/config/tags.
+
+REKORDBOX: this server's venv has no pyrekordbox, on purpose. Everything that reads or
+writes master.db goes through rb_tool.py in the pipeline venv (see _rb_tool), which
+prints one JSON object; exit 2 = refused (shown as a 409 with its message).
 """
 import asyncio
 import base64
@@ -40,8 +41,10 @@ import sys
 import subprocess as _subproc
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections import deque
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -53,7 +56,8 @@ except ImportError:
     _NUMPY_OK = False
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse, RedirectResponse
+from fastapi.responses import (FileResponse, JSONResponse, PlainTextResponse, StreamingResponse,
+                               RedirectResponse)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -61,8 +65,10 @@ import config as cfgmod
 from config import (load, save, save_secrets, validate, validate_detailed, blocking_problems,
                     Config, Problem, reset as cfg_reset)
 from dj_paths import (to_win, to_path, to_key, to_posix, is_wsl, windows_known_folders, windows_music_dir,
-                      atomic_write_json)
+                      atomic_write_json, reachable_service_url)
 from cluster_naming import name_clusters
+import tag_links                    # pure (no pyrekordbox): safe in the server venv
+import tag_edits                    # pure: the tag editor's pending edits
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
@@ -127,23 +133,25 @@ def _load_tags_json(cfg: Config) -> dict:
     return data
 
 
-def _build_tag_classifier(cfg_raw: dict) -> dict:
-    """Map a full RB spot-tag string → frontend group key (Genre|Set Position|Vibe|Extras)."""
-    tags_cfg      = cfg_raw.get("tags", {})
-    auto_groups   = tags_cfg.get("auto_groups", {})
-    auto_tags     = tags_cfg.get("auto_tags", {})
-    manual_groups = tags_cfg.get("manual_groups", {})
+_SECTION_UI_GROUP = {"Genre": "Genre", "Set Position": "Set Position", "Vibe": "Vibe",
+                     "Floor": "Extras", "Flag": "Extras", "Comp": "Extras"}
+
+
+def _build_tag_classifier(cfg) -> dict:
+    """Map a full RB spot-tag string → frontend group key (Genre|Set Position|Vibe|Extras),
+    from the tag catalog. Takes a Config (or a raw config dict)."""
+    if isinstance(cfg, Config):
+        tags = cfg.catalog_tags()
+    else:
+        tags = cfgmod.normalize_catalog(((cfg or {}).get("tags") or {}).get("catalog")
+                                        or cfgmod.default_tag_catalog())["tags"]
     lookup = {}
-    group_map = {"genre": "Genre", "mood": "Vibe", "danceability": "Vibe", "components": "Extras"}
-    for g_key, dest in group_map.items():
-        prefix = auto_groups.get(g_key, {}).get("prefix", "")
-        for tag in auto_tags.get(g_key, []):
-            lookup[f"{prefix}{tag}"] = dest
-    for grp_name, grp in manual_groups.items():
-        dest   = "Set Position" if grp_name.lower() in ("situation", "set position") else "Extras"
-        prefix = grp.get("prefix", "")
-        for t in grp.get("tags", []):
-            lookup[f"{prefix}{t['name']}"] = dest
+    for t in tags:
+        dest = _SECTION_UI_GROUP.get(t.get("section"), "Extras")
+        lookup[t["name"]] = dest
+        # Ledgers written before tags carried their section prefix hold 'Favorite',
+        # not 'Flag - Favorite': same tag, same group.
+        lookup.setdefault(cfgmod.display_name(t), dest)
     return lookup
 
 
@@ -232,14 +240,19 @@ def _rekordbox_db_guess() -> str:
 # ══════════════════════════════════════════════════════════════════════════
 class SetupPayload(BaseModel):
     library_root: str = ""
-    rekordbox_enabled: bool = True
-    rekordbox_master_db: str = ""
+    # None = leave as it is. It used to default to True, so any client that left the
+    # field out switched Rekordbox writing on without asking.
+    rekordbox_enabled: Optional[bool] = None
+    rekordbox_master_db: str = ""                  # "" with rekordbox_enabled None = leave as it is
+    sp_tag_lists_enabled: Optional[bool] = None    # spotify.tag_lists_enabled
+    rb_smart_playlists: Optional[bool] = None      # rekordbox.smart_playlists
     spotify_client_id: str = ""
     spotify_client_secret: str = ""
     slskd_username: str = ""
     slskd_password: str = ""
     updates_check_enabled: Optional[bool] = None   # None = leave as it is
     soulseek_dir: Optional[str] = None             # None = leave as it is; "" = back to the default
+    slskd_share_library: Optional[bool] = None     # slskd.share_library (None = leave as it is)
 
 
 def _setup_status(cfg: Config, extra_problems=()) -> dict:
@@ -261,6 +274,9 @@ def _setup_status(cfg: Config, extra_problems=()) -> dict:
             "rekordbox_enabled": cfg.raw["rekordbox"]["enabled"],
             "download_enabled": cfg.raw.get("download", {}).get("enabled", True),
             "rekordbox_master_db": cfg.raw["rekordbox"]["master_db"],
+            "rb_smart_playlists": bool(cfg.raw["rekordbox"].get("smart_playlists", False)),
+            "sp_tag_lists_enabled": bool(cfg.raw["spotify"].get("tag_lists_enabled", False)),
+            "sp_tag_folder": cfg.raw["spotify"].get("tag_folder", "") or "",
             "rekordbox_detected": _rekordbox_db_guess(),
             # secrets are never echoed back — just whether they're already set,
             # so the form can show "already set, leave blank to keep" instead
@@ -273,6 +289,7 @@ def _setup_status(cfg: Config, extra_problems=()) -> dict:
             "updates_check_enabled": bool((cfg.raw.get("updates") or {}).get("check_enabled", True)),
             "soulseek_dir": to_win(cfg.paths.soulseek) if cfg.paths.soulseek else "",
             "soulseek_dir_default": _default_soulseek_win(cfg.raw),
+            "slskd_share_library": bool((cfg.raw.get("slskd") or {}).get("share_library", False)),
             "version": APP_VERSION,
         },
     }
@@ -315,11 +332,18 @@ def post_setup(payload: SetupPayload):
     old_slsk = cfg.paths.soulseek if data["paths"].get("library_root") else None
 
     data["paths"]["library_root"] = payload.library_root.strip()
-    data["rekordbox"]["enabled"] = payload.rekordbox_enabled
-    if payload.rekordbox_enabled:
+    if payload.rekordbox_enabled is not None:
+        data["rekordbox"]["enabled"] = payload.rekordbox_enabled
+    if payload.rekordbox_enabled or (payload.rekordbox_enabled is None and payload.rekordbox_master_db.strip()):
         data["rekordbox"]["master_db"] = payload.rekordbox_master_db.strip()
+    if payload.rb_smart_playlists is not None:
+        data["rekordbox"]["smart_playlists"] = payload.rb_smart_playlists
+    if payload.sp_tag_lists_enabled is not None:
+        data["spotify"]["tag_lists_enabled"] = payload.sp_tag_lists_enabled
     if payload.updates_check_enabled is not None:
         data.setdefault("updates", {})["check_enabled"] = payload.updates_check_enabled
+    if payload.slskd_share_library is not None:
+        data.setdefault("slskd", {})["share_library"] = payload.slskd_share_library
     extra = []
     if payload.soulseek_dir is not None:
         new = payload.soulseek_dir.strip()
@@ -717,9 +741,9 @@ def _run_update(rel: dict):
             raise RuntimeError(f"the download is incomplete ({done} of {size} bytes). Nothing was changed.")
         part.replace(dest)
 
-        if _pipeline_state["running"]:
-            raise RuntimeError("a pipeline stage started meanwhile. Run the update again when it's done "
-                               f"(the installer is saved at {to_win(dest)}).")
+        if _pipeline_state["running"] or _rb_write_lock.locked():
+            raise RuntimeError("a pipeline stage or a Rekordbox write started meanwhile. Run the update "
+                               f"again when it's done (the installer is saved at {to_win(dest)}).")
         _update_set(phase="launching")
         # Start-Process goes through ShellExecute, so Windows shows its permission (UAC)
         # prompt; it returns once the installer has started -- or fails if the prompt
@@ -746,6 +770,9 @@ def update_install():
     """Download the newest release's installer, verify it, start it and shut STACKS down."""
     if _pipeline_state["running"]:
         raise HTTPException(409, "A pipeline stage is running. Update when it has finished.")
+    # Closing STACKS kills a running rb_tool write -- possibly between two file swaps.
+    if _rb_write_lock.locked():
+        raise HTTPException(409, "STACKS is writing to Rekordbox. Update when that has finished.")
     with _update_lock_job:
         if _update_state["phase"] in _UPDATE_BUSY:
             return dict(_update_state)
@@ -916,15 +943,13 @@ def _row_to_track(row: sqlite3.Row, cluster_lookup: dict,
         },
         "spot": entry.get("spot") or [],
     }
-    # Snapshot tags before overrides — used by the frontend as the RB baseline
-    # (what the pipeline actually wrote to RB last time it ran)
+    # Snapshot tags before the user's editor changes — what STACKS computed / last synced
     track["tags_base"] = {k: list(v) for k, v in track["tags"].items()}
-    # Apply user tag overrides (from Tag Authority edits, persisted via /api/tags/save)
-    if overrides:
-        ov = overrides.get(path, {})
-        for g in ("Genre", "Set Position", "Vibe", "Extras"):
-            if g in ov:
-                track["tags"][g] = list(ov[g])
+    # Edits from the tag editor (db/tag_edits.json) waiting for the next Tag & Sync
+    ed = (overrides or {}).get(to_key(path))
+    if ed:
+        track["tags"] = tag_edits.apply_display(track["tags"], ed, classifier)
+        track["tags_pending"] = {"add": list(ed.get("add") or []), "remove": list(ed.get("remove") or [])}
     return track
 
 
@@ -935,7 +960,7 @@ def _fetch_all_tracks(cfg: Config) -> list:
     cluster_lookup, _ = _load_clusters_json(cfg)
     tags_lookup = _load_tags_json(cfg)
     ledger = _load_ledger(cfg)
-    classifier = _build_tag_classifier(cfg.raw)
+    classifier = _build_tag_classifier(cfg)
     overrides = _load_tag_overrides(cfg)
     conn = sqlite3.connect(str(music_db))
     conn.row_factory = sqlite3.Row
@@ -985,46 +1010,60 @@ def get_tracks(
     return {"tracks": tracks, "total": total}
 
 
-_overrides_cache: dict = {}  # {path: {group: [tags]}}
+_overrides_cache: dict = {}  # {track key: {"add": [names], "remove": [names], "at": ...}}
 _overrides_mtime: Optional[float] = None
 
 
 def _load_tag_overrides(cfg: Config) -> dict:
+    """The tag editor's pending edits (tag_edits.py), cached on the file's mtime."""
     global _overrides_cache, _overrides_mtime
-    p = cfg.paths.db / "tag_overrides.json"
+    p = tag_edits.path(cfg.paths.db)
     if not p.exists():
         return {}
     mtime = p.stat().st_mtime
     if mtime == _overrides_mtime:
         return _overrides_cache
-    try:
-        _overrides_cache = json.loads(p.read_text(encoding="utf-8"))
-        _overrides_mtime = mtime
-    except Exception:
-        _overrides_cache = {}
+    _overrides_cache = tag_edits.load(cfg.paths.db)
+    _overrides_mtime = mtime
     return _overrides_cache
 
 
 class TagSavePayload(BaseModel):
     path: str
-    tags: dict  # {group: [tag, ...]}
+    tags: dict  # {group: [tag, ...]} -- the track's tags as the editor shows them now
 
 
 @app.post("/api/tags/save")
 def save_tags(payload: TagSavePayload):
-    cfg = _cfg()
-    p = cfg.paths.db / "tag_overrides.json"
-    overrides: dict = {}
-    if p.exists():
-        try:
-            overrides = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    overrides[payload.path] = payload.tags
-    p.write_text(json.dumps(overrides, ensure_ascii=False), encoding="utf-8")
+    """Store the editor's change as a difference against what STACKS shows for the track;
+    the next Tag & Sync writes it to Rekordbox (and the synced Spotify lists)."""
     global _overrides_mtime
+    cfg = _cfg()
+    if not (cfg.rekordbox or {}).get("enabled"):
+        raise HTTPException(409, "Turn on Rekordbox in Settings to edit tags: the Tag & Sync "
+                                 "step writes your edits to Rekordbox.")
+    music_db = cfg.paths.music_db
+    if not music_db or not music_db.exists():
+        raise HTTPException(503, _no_library_msg(music_db))
+    conn = sqlite3.connect(str(music_db))
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT * FROM tracks WHERE path = ?", (payload.path,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(404, "Track not found in the library")
+    cluster_lookup, _ = _load_clusters_json(cfg)
+    base = _row_to_track(row, cluster_lookup, _load_tags_json(cfg), _load_ledger(cfg),
+                         _build_tag_classifier(cfg), None)["tags"]
+    edits = tag_edits.load(cfg.paths.db)
+    key = to_key(payload.path)
+    tag_edits.set_edit(edits, key, tag_edits.diff(base, payload.tags),
+                       at=datetime.now().isoformat(timespec="seconds"))
+    tag_edits.save(cfg.paths.db, edits)
     _overrides_mtime = None  # invalidate cache
-    return {"ok": True}
+    e = edits.get(key) or {}
+    return {"ok": True, "pending": {"add": e.get("add", []), "remove": e.get("remove", [])}}
 
 
 @app.get("/api/tracks/genres")
@@ -1046,30 +1085,174 @@ def get_track_genres():
 
 @app.get("/api/config/sync-tags")
 def get_sync_tags():
+    """Tag names that have a Spotify list (catalog sp_list), plus the spellings of those
+    tags found in the ledger -- ledgers from before tags carried their section prefix
+    hold 'Favorite' where the catalog now says 'Flag - Favorite'. `enabled` says whether
+    the Spotify tag lists are switched on at all."""
     cfg = _cfg()
-    # Sync-eligible name suffixes from config (the `name` field, without prefix)
-    sync_suffixes = set()
-    for grp in cfg._d["tags"]["manual_groups"].values():
-        for tag in grp.get("tags", []):
-            if tag.get("sync"):
-                sync_suffixes.add(tag["name"])
-    # Scan ledger for actual tag names used in spot — handles old prefix configs
-    # where ledger has e.g. "Flag - Favorite" but current config says prefix=""
-    led = _load_ledger(cfg)
-    actual: set = set()
-    for entry in led.values():
+    sync = [t for t in cfg.catalog_tags() if t.get("sp_list")]
+    actual = {t["name"] for t in sync}
+    bare = {cfgmod.display_name(t) for t in sync}
+    for entry in _load_ledger(cfg).values():
         for tag_name in (entry.get("spot") or []):
-            for suffix in sync_suffixes:
-                if tag_name == suffix or tag_name.endswith(f"- {suffix}"):
-                    actual.add(tag_name)
-                    break
-    # Also include current config-derived names (covers tags not yet written to ledger)
-    for grp in cfg._d["tags"]["manual_groups"].values():
-        prefix = grp.get("prefix", "")
-        for tag in grp.get("tags", []):
-            if tag.get("sync"):
-                actual.add(f"{prefix}{tag['name']}")
-    return {"sync_tags": sorted(actual)}
+            if tag_name in actual:
+                continue
+            if any(tag_name == b or tag_name.endswith(f"- {b}") for b in bare):
+                actual.add(tag_name)
+    return {"sync_tags": sorted(actual),
+            "enabled": bool(cfg.raw["spotify"].get("tag_lists_enabled", False))}
+
+
+# ── Tag catalog editor ─────────────────────────────────────────────────────────
+def _tags_info(cfg: Config) -> dict:
+    """Everything the tag editor needs: the catalog, the defaults ("Start from STACKS
+    list"), the limits, the section layout and the renames still waiting to be applied
+    in Rekordbox / Spotify (config name differs from the last applied one)."""
+    cat = cfg.tag_catalog()
+    suffix = cfg.raw["rekordbox"].get("playlist_suffix", " [RB]")
+    links = tag_links.load_links(tag_links.links_path(cfg)) if cfg.paths.db else tag_links.empty_links()
+    in_rb_count = {gid: 0 for gid in cfgmod.GROUP_IDS}
+    for t in cat["tags"]:
+        if cfgmod.tag_in_rb(cat, t) and t.get("group") in in_rb_count:
+            in_rb_count[t["group"]] += 1
+    return {
+        "catalog": cat,
+        "defaults": cfgmod.normalize_catalog(cfgmod.default_tag_catalog()),
+        "limits": {"max_per_group": cfgmod.MAX_TAGS_PER_GROUP, "groups": cfgmod.MAX_TAG_GROUPS,
+                   "sp_name_max": cfgmod.SP_NAME_MAX},
+        # The 50-cap counts only tags that really go to Rekordbox (tag AND group switched on).
+        "in_rb_count": in_rb_count,
+        "sections": [{"name": s, "group": cfgmod.SECTION_GROUP[s], "prefix": cfgmod.section_prefix(s),
+                      "auto": s in cfgmod.AUTO_SECTIONS} for s in cfgmod.SECTIONS],
+        "roles": list(cfgmod.TAG_ROLES),
+        "pending_renames": {
+            "rb": tag_links.pending_renames(cat, links, "rb", suffix=suffix),
+            "sp": tag_links.pending_renames(cat, links, "sp", suffix=suffix),
+            "smart": tag_links.pending_renames(cat, links, "smart", suffix=suffix),
+            "groups": tag_links.pending_group_renames(cat, links),
+        },
+        "sp_suffix": suffix,
+        "rekordbox_enabled": bool(cfg.raw["rekordbox"].get("enabled")),
+        "smart_playlists": bool(cfg.raw["rekordbox"].get("smart_playlists", False)),
+        "tag_lists_enabled": bool(cfg.raw["spotify"].get("tag_lists_enabled", False)),
+        "sp_tag_folder": cfg.raw["spotify"].get("tag_folder", "") or "",
+    }
+
+
+@app.get("/api/config/tags")
+def get_config_tags():
+    return _tags_info(_cfg())
+
+
+class _TagsPayload(BaseModel):
+    catalog: dict
+    use_defaults: Optional[bool] = None
+
+
+def _merge_catalog(incoming: dict, current: dict, taken_ids) -> dict:
+    """The catalog to save from what the editor sent. Ids are kept (they are what turns
+    a rename into a rename in Rekordbox and Spotify); tags without one get a new id that
+    no current, removed or linked tag ever had. For a tag STACKS already knows, the
+    fields the editor can't change (owner, kind, classifier key) come from the server.
+    A new or renamed Floor/Flag/Comp tag gets its section prefix if it was typed without
+    (RB name == Spotify list name minus the suffix); untouched names stay as they are."""
+    cur_by_id = {t.get("id"): t for t in current.get("tags", []) if t.get("id")}
+    taken = [{"id": i} for i in taken_ids]
+    out_tags, seen = [], set()
+    for t in incoming.get("tags") or []:
+        if not isinstance(t, dict):
+            continue
+        t = json.loads(json.dumps(t))
+        sec = t.get("section")
+        name = str(t.get("name") or "").strip()
+        pre = cfgmod.section_prefix(sec) if isinstance(sec, str) else ""
+        tid = t.get("id") if isinstance(t.get("id"), str) and t.get("id").strip() else None
+        old = cur_by_id.get(tid) if tid else None
+        if old is not None and tid not in seen:
+            if name != old.get("name") and pre and name and not name.startswith(pre):
+                name = pre + name
+            t["name"] = name
+            if sec == old.get("section"):
+                for k in ("owner", "kind", "auto_key"):
+                    t[k] = old.get(k)
+            if sec in cfgmod.SECTION_GROUP:
+                t["group"] = cfgmod.SECTION_GROUP[sec]
+            t.setdefault("role", old.get("role"))
+        else:
+            if tid in seen:
+                tid = None              # repeated id: the second one is a new tag
+            ctx = {"tags": out_tags + list(current.get("tags", [])) + taken}
+            base = cfgmod.make_tag(sec if isinstance(sec, str) else "", name, tag_id=tid, catalog=ctx,
+                                   in_rb=t.get("in_rb", True), sp_list=t.get("sp_list", False),
+                                   role=t.get("role"), auto_key=t.get("auto_key"))
+            if not name:
+                base["name"] = ""           # not "Flag - ": let validation ask for a name
+            if base["auto_key"] is None and sec in cfgmod.AUTO_SECTIONS and base["name"]:
+                # The classifier label, same convention as the default catalog
+                # (full name for Comp, bare name for Genre/Vibe).
+                base["auto_key"] = base["name"] if sec == "Comp" else cfgmod.display_name(base)
+            if not isinstance(sec, str) or sec not in cfgmod.SECTION_GROUP:
+                base["section"] = sec       # let validation name the bad section
+            base.update({k: v for k, v in t.items() if k not in base})
+            t = base
+        seen.add(t["id"])
+        out_tags.append(t)
+    groups = []
+    for g in incoming.get("groups") or []:
+        if isinstance(g, dict):
+            g = json.loads(json.dumps(g))
+            g["rb_name"] = str(g.get("rb_name") or "").strip()
+            groups.append(g)
+    out = {k: v for k, v in incoming.items() if k not in ("tags", "groups")}
+    out["groups"], out["tags"] = groups, out_tags
+    return cfgmod.normalize_catalog(out)
+
+
+@app.post("/api/config/tags")
+def post_config_tags(payload: _TagsPayload):
+    """Save the tag catalog. Removing a tag only stops STACKS syncing it -- nothing is
+    deleted in Rekordbox or Spotify. Renames are applied by the next Rekordbox tag setup /
+    Tag run (pending_renames says which) and by Download for the Spotify lists."""
+    cfg = _cfg()
+    suffix = cfg.raw["rekordbox"].get("playlist_suffix", " [RB]")
+    inc = payload.catalog
+    if not isinstance(inc.get("tags"), list) or not isinstance(inc.get("groups", []), list):
+        probs = cfgmod.validate_catalog(inc, suffix) or [
+            Problem("catalog_invalid", "tags", "The tag list STACKS received is damaged.")]
+    else:
+        links = tag_links.load_links(tag_links.links_path(cfg)) if cfg.paths.db else tag_links.empty_links()
+        cat = _merge_catalog(inc, cfg.tag_catalog(), (links.get("tags") or {}).keys())
+        probs = cfgmod.validate_catalog(cat, suffix)
+    if probs:
+        return JSONResponse(status_code=400, content={
+            "detail": "The tag list wasn't saved: " + " ".join(p.message for p in probs[:5])
+                      + (f" (and {len(probs) - 5} more)" if len(probs) > 5 else ""),
+            "problems": [{"code": p.code, "message": p.message} for p in probs],
+        })
+    # A rename of a tag that isn't linked yet (no Rekordbox ID / Spotify ID recorded):
+    # remember the last name it had, so Download and the tag setup find the existing
+    # list / My Tag by that name and rename it -- instead of creating an empty new one.
+    old_by_id = {t.get("id"): t for t in cfg.tag_catalog().get("tags", []) if t.get("id")}
+    renamed = [(t, old_by_id[t["id"]]) for t in cat.get("tags", [])
+               if t.get("id") in old_by_id and t.get("name") != old_by_id[t["id"]].get("name")]
+    if renamed and cfg.paths.db:
+        def _remember_old_names(cur):
+            for new_t, old_t in renamed:
+                ent = tag_links.tag_entry(cur, new_t["id"])
+                if not ent.get("rb_mytag_id") and not ent.get("rb_name"):
+                    ent["rb_name"] = old_t.get("name")
+                if not ent.get("sp_playlist_id") and not ent.get("sp_name") and old_t.get("sp_list"):
+                    ent["sp_name"] = cfg.sp_name(old_t)
+            return True
+        tag_links.update_links(tag_links.links_path(cfg), _remember_old_names)
+    data = cfg.raw
+    data.setdefault("tags", {})["catalog"] = cat
+    if payload.use_defaults is not None:
+        data["tags"]["use_defaults"] = payload.use_defaults
+    save(data)                       # backs up the previous config.json first
+    out = _tags_info(_cfg())
+    out["saved"] = True
+    return out
 
 
 class _RatingPayload(BaseModel):
@@ -1101,7 +1284,7 @@ def get_track(track_id: str):
     cluster_lookup, _ = _load_clusters_json(cfg)
     tags_lookup = _load_tags_json(cfg)
     ledger = _load_ledger(cfg)
-    classifier = _build_tag_classifier(cfg.raw)
+    classifier = _build_tag_classifier(cfg)
     conn = sqlite3.connect(str(music_db))
     conn.row_factory = sqlite3.Row
     try:
@@ -1149,25 +1332,38 @@ def get_umap_3d():
 
 def _load_embeddings(cfg: Config) -> dict:
     """Lazy-load all 1280-d track embeddings from track_metadata, L2-normalised for cosine sim."""
-    if _embeddings_cache["loaded"]:
+    music_db = cfg.paths.music_db
+    try:
+        mtime = music_db.stat().st_mtime if music_db else None
+    except OSError:
+        mtime = None
+    # Reload after Embed changed music.db (e.g. the vibe re-score replaced the embeddings).
+    if _embeddings_cache["loaded"] and _embeddings_cache.get("mtime") == mtime:
         return _embeddings_cache
     if not _NUMPY_OK:
         return _embeddings_cache
-    music_db = cfg.paths.music_db
     if not music_db or not music_db.exists():
         return _embeddings_cache
     conn = sqlite3.connect(str(music_db))
     conn.row_factory = sqlite3.Row
     try:
+        has_fv = any(r[1] == "features_version" for r in conn.execute("PRAGMA table_info(tracks)"))
         rows = conn.execute(
-            "SELECT track_path, embeddings FROM track_metadata WHERE embeddings IS NOT NULL"
+            "SELECT tm.track_path, tm.embeddings, "
+            + ("COALESCE(t.features_version, 0) AS fv " if has_fv else "0 AS fv ")
+            + "FROM track_metadata tm LEFT JOIN tracks t ON t.path = tm.track_path "
+              "WHERE tm.embeddings IS NOT NULL"
         ).fetchall()
     finally:
         conn.close()
+    # Embeddings from before and after the Embed re-score live in different spaces: use
+    # one version (the one most tracks have) so "similar tracks" compares like with like.
+    n_new = sum(1 for r in rows if r["fv"] >= 2)
+    use_new = n_new >= len(rows) / 2 if rows else False
     paths, vecs = [], []
     for r in rows:
         blob = r["embeddings"]
-        if not blob:
+        if not blob or (r["fv"] >= 2) != use_new:
             continue
         emb = np.frombuffer(bytes(blob), dtype=np.float32).copy()
         if emb.shape[0] != 1280:
@@ -1181,7 +1377,8 @@ def _load_embeddings(cfg: Config) -> dict:
     norms[norms == 0] = 1
     matrix = matrix / norms
     path_idx = {p: i for i, p in enumerate(paths)}
-    _embeddings_cache.update({"loaded": True, "matrix": matrix, "paths": paths, "path_idx": path_idx})
+    _embeddings_cache.update({"loaded": True, "matrix": matrix, "paths": paths, "path_idx": path_idx,
+                              "mtime": mtime})
     return _embeddings_cache
 
 
@@ -1281,7 +1478,7 @@ def get_neighbors(track_id: str, k: int = 100):
     cluster_lookup, _ = _load_clusters_json(cfg)
     tags_lookup = _load_tags_json(cfg)
     ledger = _load_ledger(cfg)
-    classifier = _build_tag_classifier(cfg.raw)
+    classifier = _build_tag_classifier(cfg)
 
     top_paths = [emb["paths"][i] for i in top_idx]
     conn = sqlite3.connect(str(music_db))
@@ -1343,7 +1540,7 @@ def set_similar(payload: _SetSimilarPayload):
     cluster_lookup, _ = _load_clusters_json(cfg)
     tags_lookup = _load_tags_json(cfg)
     ledger = _load_ledger(cfg)
-    classifier = _build_tag_classifier(cfg.raw)
+    classifier = _build_tag_classifier(cfg)
     conn = sqlite3.connect(str(music_db))
     conn.row_factory = sqlite3.Row
     try:
@@ -1366,15 +1563,16 @@ def set_similar(payload: _SetSimilarPayload):
 
 # ── slskd management ─────────────────────────────────────────────────────────
 
+def _slskd_api(url: str) -> Optional[str]:
+    """The base URL slskd answers on from here, or None when it's not up. slskd runs on
+    Windows: from WSL2 in NAT mode Windows' 127.0.0.1 is unreachable and only the host IP
+    works (the pipelines always did this; the web app didn't, so a running slskd looked
+    'not running')."""
+    return reachable_service_url(url, "/api/v0/application", timeout=3)
+
+
 def _slskd_running(url: str) -> bool:
-    import urllib.request, urllib.error
-    try:
-        urllib.request.urlopen(url + "/api/v0/application", timeout=5)
-        return True
-    except urllib.error.HTTPError:
-        return True   # server responded (e.g. 401 auth required) → it's running
-    except Exception:
-        return False
+    return _slskd_api(url) is not None
 
 
 def _find_slskd_zip(slskd_dir: Path) -> Optional[Path]:
@@ -1423,13 +1621,31 @@ def _find_slskd_config_path(cfg) -> Optional[Path]:
     return None
 
 
+def _yaml_str(s) -> str:
+    """A YAML single-quoted scalar: everything literal, only ' is doubled."""
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def _slskd_share_dirs(cfg) -> list:
+    """Folders slskd shares: slskd.share_dirs, plus the library audio folder when
+    'Share my library on Soulseek' is on (Settings; off by default). Many Soulseek users
+    give people who share nothing a low priority or refuse them."""
+    sk = cfg.raw.get("slskd", {}) or {}
+    dirs = [str(d) for d in (sk.get("share_dirs") or []) if str(d).strip()]
+    if sk.get("share_library") and cfg.paths.audio:
+        lib = to_win(cfg.paths.audio)
+        if lib.lower().rstrip("\\") not in {d.lower().rstrip("\\") for d in dirs}:
+            dirs.append(lib)
+    return dirs
+
+
 def _write_slskd_yml(config_path: Path, cfg):
     """Write slskd.yml with pipeline-managed settings. Backs up any existing file."""
     port        = int(cfg.raw.get("slskd", {}).get("port", 5030) or 5030)
     username    = cfg.secrets.get("slskd", {}).get("username", "")
     password    = cfg.secrets.get("slskd", {}).get("password", "")
     downloads_w = to_win(cfg.paths.soulseek)
-    share_dirs  = cfg.raw.get("slskd", {}).get("share_dirs", [])
+    share_dirs  = _slskd_share_dirs(cfg)
 
     # incomplete dir — slskd's own staging area under its AppData folder
     incomplete_w = ""
@@ -1443,14 +1659,14 @@ def _write_slskd_yml(config_path: Path, cfg):
         pass
 
     lines = ["---", "directories:"]
-    lines.append(f"  downloads: '{downloads_w}'")
+    lines.append(f"  downloads: {_yaml_str(downloads_w)}")
     if incomplete_w:
-        lines.append(f"  incomplete: '{incomplete_w}'")
+        lines.append(f"  incomplete: {_yaml_str(incomplete_w)}")
 
     if share_dirs:
         lines += ["shares:", "  directories:"]
         for d in share_dirs:
-            lines.append(f"    - '{d}'")
+            lines.append(f"    - {_yaml_str(d)}")
 
     lines += [
         "web:",
@@ -1463,10 +1679,12 @@ def _write_slskd_yml(config_path: Path, cfg):
 
     if username or password:
         lines.append("soulseek:")
+        # Quoted: an unquoted password with '#', ': ', a leading '*', '&', '!' ... is
+        # mangled or rejected by the YAML parser and slskd won't log in / start.
         if username:
-            lines.append(f"  username: {username}")
+            lines.append(f"  username: {_yaml_str(username)}")
         if password:
-            lines.append(f"  password: {password}")
+            lines.append(f"  password: {_yaml_str(password)}")
 
     content = "\n".join(lines) + "\n"
 
@@ -1505,20 +1723,86 @@ def _slskd_exe(cfg) -> Path:
     return cfg.paths.slskd / "slskd.exe"
 
 
+# The last slskd launch STACKS did. Lets /status tell "still starting" from "died", and
+# stops the Launch button + the pipeline pre-flight from starting slskd twice.
+_slskd_launch = {"pid": None, "ts": 0.0, "log_dir": None}
+_SLSKD_START_GRACE = 90          # s: longer than this without answering = failed
+
+
+def _slskd_pids() -> list:
+    """PIDs of running slskd.exe processes ([] when none; None when tasklist failed)."""
+    import csv, io
+    try:
+        r = _subproc.run(["tasklist.exe", "/FI", "IMAGENAME eq slskd.exe", "/NH", "/FO", "CSV"],
+                         capture_output=True, timeout=8, cwd="/mnt/c" if is_wsl() else None)
+    except Exception:
+        return None
+    pids = []
+    for row in csv.reader(io.StringIO(r.stdout.decode("utf-8", "replace"))):
+        if len(row) > 1 and row[0].lower() == "slskd.exe" and row[1].isdigit():
+            pids.append(int(row[1]))
+    return pids
+
+
+def _slskd_log_tail(log_dir, since: float, n: int = 12) -> str:
+    """What slskd printed since `since`: its console error output, else the last lines of
+    its own log -- so a failed start shows the reason instead of a 60 s timeout."""
+    if not log_dir:
+        return ""
+    d = Path(log_dir)
+    try:
+        err = d / "stacks-console-err.txt"
+        if err.exists() and err.stat().st_mtime >= since - 2:
+            txt = err.read_text(encoding="utf-8", errors="replace").strip()
+            if txt:
+                return "\n".join(txt.splitlines()[-n:])
+        logs = sorted(d.glob("slskd-*.log"), key=lambda p: p.stat().st_mtime)
+        if logs and logs[-1].stat().st_mtime >= since - 2:
+            return "\n".join(logs[-1].read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
+    except OSError:
+        pass
+    return ""
+
+
+def _slskd_launch_state(running: bool) -> tuple:
+    """(starting, launch_failed_message) for the last launch STACKS did."""
+    pid, ts = _slskd_launch["pid"], _slskd_launch["ts"]
+    if running or not pid or time.time() - ts > 600:
+        if running:
+            _slskd_launch["pid"] = None
+        return False, None
+    pids = _slskd_pids()
+    alive = True if pids is None else pid in pids
+    tail = _slskd_log_tail(_slskd_launch["log_dir"], ts)
+    if not alive:
+        msg = "slskd closed right after starting."
+        return False, msg + ("\n\n" + tail if tail else
+                             " It wrote nothing to its log, which usually means slskd.yml has an "
+                             "error: open the slskd settings and check it.")
+    if time.time() - ts > _SLSKD_START_GRACE:
+        return False, (f"slskd is running but still doesn't answer after {_SLSKD_START_GRACE} s. "
+                       "Press Stop slskd, then Launch slskd again." + ("\n\n" + tail if tail else ""))
+    return True, None
+
+
 @app.get("/api/slskd/status")
 def slskd_status():
     cfg = _cfg()
     url = cfg.raw.get("slskd", {}).get("url", "http://127.0.0.1:5030")
     exe = _slskd_exe(cfg)
-    running = _slskd_running(url)
-    ui_ready, soulseek = (_slskd_readiness(url) if running else (False, None))
+    api = _slskd_api(url)
+    running = api is not None
+    ui_ready, soulseek = (_slskd_readiness(api) if running else (False, None))
+    starting, launch_failed = _slskd_launch_state(running)
     return {
-        "running":     running,
-        "ui_ready":    ui_ready,     # web page served: safe to open the tab
-        "soulseek":    soulseek,     # e.g. "Connected, LoggedIn" (None = unknown)
-        "url":         url,
-        "browser_url": url.replace("127.0.0.1", "localhost"),
-        "exe_present": exe.exists(),
+        "running":       running,
+        "ui_ready":      ui_ready,      # web page served: safe to open the tab
+        "soulseek":      soulseek,      # e.g. "Connected, LoggedIn" (None = unknown)
+        "starting":      starting,      # STACKS launched it, process alive, not answering yet
+        "launch_failed": launch_failed, # why the last launch didn't come up (None = fine)
+        "url":           url,
+        "browser_url":   url.replace("127.0.0.1", "localhost"),
+        "exe_present":   exe.exists(),
     }
 
 
@@ -1557,30 +1841,94 @@ def slskd_launch():
                 "STACKS can't find slskd (the Soulseek downloader). Run the STACKS installer again to "
                 f"repair it, or copy slskd.exe into {to_win(cfg.paths.slskd)}.")
 
-    if _slskd_running(url):
-        return {"ok": True, "already_running": True, "url": url}
-
-    # Write / update slskd.yml
-    cfg_path = _find_slskd_config_path(cfg)
-    if cfg_path is None:
-        raise HTTPException(500,
-            "STACKS couldn't find where slskd keeps its settings. Set \"slskd.config_file\" in "
-            "config.json to the full path of slskd.yml.")
-    _write_slskd_yml(cfg_path, cfg)
-
-    # Launch via PowerShell Start-Process so the exe runs as a proper detached
-    # Windows process (direct Popen of a .exe from WSL doesn't go through the
-    # Windows process tree correctly).
-    slskd_win = to_win(exe)
-    _subproc.Popen(
-        ["powershell.exe", "-Command", f"Start-Process -FilePath '{slskd_win}'"],
-        stdout=_subproc.DEVNULL, stderr=_subproc.DEVNULL,
-        stdin=_subproc.DEVNULL,
-    )
-
     browser_url = url.replace("127.0.0.1", "localhost")
-    return {"ok": True, "already_running": False, "url": url,
+    with _slskd_launch_lock:
+        if _slskd_running(url):
+            return {"ok": True, "already_running": True, "url": url, "browser_url": browser_url}
+
+        pids = _slskd_pids() or []
+        if pids:
+            starting, _ = _slskd_launch_state(False)
+            if starting:     # our own launch a moment ago (button + pipeline pre-flight)
+                return {"ok": True, "already_launching": True, "url": url, "browser_url": browser_url}
+            return {"ok": False, "detail":
+                    "slskd.exe is already running but doesn't answer on " + url + ". "
+                    "Press Stop slskd (or close it in Task Manager), then Launch slskd again."}
+
+        # Write / update slskd.yml
+        cfg_path = _find_slskd_config_path(cfg)
+        if cfg_path is None:
+            raise HTTPException(500,
+                "STACKS couldn't find where slskd keeps its settings. Set \"slskd.config_file\" in "
+                "config.json to the full path of slskd.yml.")
+        _write_slskd_yml(cfg_path, cfg)
+
+        log_dir = cfg_path.parent / "logs"
+        t0 = time.time()
+        pid, err = _launch_slskd_process(exe, log_dir)
+        if not pid:
+            return {"ok": False, "detail": f"slskd couldn't be started: {err}"}
+        _slskd_launch.update(pid=pid, ts=t0, log_dir=str(log_dir))
+
+    return {"ok": True, "already_running": False, "url": url, "pid": pid,
             "browser_url": browser_url, "config": str(cfg_path)}
+
+
+_slskd_launch_lock = threading.Lock()
+
+
+def _ps_str(s) -> str:
+    """A PowerShell single-quoted string literal."""
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def _launch_slskd_process(exe: Path, log_dir: Path) -> tuple:
+    """Start slskd.exe as a detached Windows process: (pid, None) or (None, why_not).
+
+    Hidden window, console output redirected into slskd's log folder: started from WSL
+    with its own console window, slskd hung half-way through start-up and never opened
+    its port (30 Nov). The PID comes back through a file -- reading PowerShell's stdout
+    would wait for EOF, and slskd inherits that pipe, so it never comes."""
+    q = _ps_str
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return None, f"can't create {to_win(log_dir)}: {e}"
+    pid_file, err_file = log_dir / "stacks-launch.pid", log_dir / "stacks-launch.err"
+    for f in (pid_file, err_file):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    ps = ("$ErrorActionPreference='Stop'; try { "
+          f"$p = Start-Process -FilePath {q(to_win(exe))} -WorkingDirectory {q(to_win(exe.parent))} "
+          "-WindowStyle Hidden -PassThru "
+          f"-RedirectStandardOutput {q(to_win(log_dir / 'stacks-console.txt'))} "
+          f"-RedirectStandardError {q(to_win(log_dir / 'stacks-console-err.txt'))}; "
+          f"Set-Content -LiteralPath {q(to_win(pid_file))} -Value $p.Id -Encoding ascii "
+          f"}} catch {{ Set-Content -LiteralPath {q(to_win(err_file))} -Value $_.Exception.Message }}")
+    # Not waited for: run from WSL, powershell.exe only "exits" once slskd (which inherits
+    # its handles) does. The PID / error file tells us how the start went.
+    try:
+        _subproc.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+                       stdin=_subproc.DEVNULL, stdout=_subproc.DEVNULL, stderr=_subproc.DEVNULL,
+                       cwd="/mnt/c" if is_wsl() else None, start_new_session=True)
+    except OSError as e:
+        return None, f"couldn't run PowerShell ({e})."
+    deadline = time.time() + 25
+    while time.time() < deadline:
+        try:
+            return int(pid_file.read_text(encoding="utf-8-sig").strip()), None
+        except (OSError, ValueError):
+            pass
+        try:
+            why = err_file.read_text(encoding="utf-8-sig", errors="replace").strip()
+            if why:
+                return None, why
+        except OSError:
+            pass
+        time.sleep(0.25)
+    return None, "PowerShell didn't report a slskd process within 25 s."
 
 
 @app.post("/api/slskd/stop")
@@ -1592,6 +1940,7 @@ def slskd_stop():
         )
     except Exception:
         pass
+    _slskd_launch["pid"] = None
     return {"ok": True}
 
 
@@ -1738,11 +2087,16 @@ def spotify_playlists_refresh():
 
 @app.get("/api/spotify/tag-playlists")
 def spotify_tag_playlists():
-    """Return the playlist names that pipeline_00 always downloads (from config tag_playlists)."""
+    """The current Spotify tag list names ("<tag> [RB]"), the suffix (so the page can hide
+    legacy "... [RB]" lists that are no tag list any more) and whether the tag lists are
+    switched on (only then does Download create, read and download them)."""
     try:
-        return {"names": _cfg().tag_playlists()}
+        cfg = _cfg()
+        return {"names": cfg.tag_playlists(),
+                "suffix": cfg.raw["rekordbox"].get("playlist_suffix", " [RB]"),
+                "enabled": bool(cfg.raw["spotify"].get("tag_lists_enabled", False))}
     except Exception:
-        return {"names": []}
+        return {"names": [], "suffix": " [RB]", "enabled": False}
 
 
 @app.get("/api/spotify/auth-url")
@@ -1914,6 +2268,8 @@ _STAGE_ID_MAP = {
 }
 
 _pipeline_lock = threading.Lock()
+# '  Re-scoring:  12%|█▏        | 310/2608 [19:41<2:31:06,  3.95s/it]' -> ('  Re-scoring', '12')
+_TQDM_LINE = re.compile(r"^(\s*[^|:]{1,60}):\s+(\d{1,3})%\|")
 _pipeline_state = {
     "running":   False,
     "stage":     None,
@@ -1948,6 +2304,9 @@ def pipeline_run(payload: _RunPayload):
     script = _STAGE_SCRIPTS.get(stage_name)
     if not script:
         raise HTTPException(400, f"STACKS doesn't know a pipeline stage called '{payload.stage}'.")
+    if stage_name == "tag" and not cfg.raw["rekordbox"].get("enabled"):
+        raise HTTPException(409, "Rekordbox sync is switched off, so the Tag stage has nothing to do. "
+                                 "Switch Rekordbox on in Settings first.")
     script_path = _REPO / script
     if not script_path.exists():
         raise HTTPException(404, f"A STACKS file is missing ({script}). Run the STACKS installer again to repair the install.")
@@ -1956,11 +2315,19 @@ def pipeline_run(payload: _RunPayload):
     with _pipeline_lock:
         if _pipeline_state["running"]:
             raise HTTPException(409, "Another pipeline stage is still running. Wait for it to finish, or stop it first.")
+        # Checked under _pipeline_lock: an RB write takes _rb_write_lock first and then
+        # looks at "running" under this lock, so the two can never start together.
+        if _rb_write_lock.locked():
+            raise HTTPException(409, "STACKS is writing to Rekordbox or restoring a backup. "
+                                     "Wait for it to finish first.")
         _pipeline_state["running"]   = True
         _pipeline_state["stage"]     = stage_name
         _pipeline_state["log"]       = []
         _pipeline_state["exit_code"] = None
         _pipeline_state["log_file"]  = ""
+        _pipeline_state["progress"]  = None
+        _pipeline_state["phase"]     = ""
+        _pipeline_state["rev"]       = 0
 
     py  = _pipeline_python(cfg)
     cmd = [py, str(script_path), "--no-interactive"] + payload.args
@@ -1983,12 +2350,39 @@ def pipeline_run(payload: _RunPayload):
                 cmd, cwd=str(_REPO),
                 stdout=_subproc.PIPE, stderr=_subproc.STDOUT,
                 stdin=_subproc.DEVNULL, text=True, bufsize=1,
+                env={**os.environ, "STACKS_PROGRESS": "1"},
             )
+            _prev_bar = None
             for line in proc.stdout:
+                line = line.rstrip()
+                # 'STACKS_PROGRESS 42 Scanning' (dj_paths.progress): the stage's real
+                # progress for the UI, not part of the log
+                if line.startswith("STACKS_PROGRESS "):
+                    _p = line.split(" ", 2)
+                    try:
+                        with _pipeline_lock:
+                            _pipeline_state["progress"] = max(0, min(100, int(float(_p[1]))))
+                            _pipeline_state["phase"] = _p[2] if len(_p) > 2 else ""
+                    except (ValueError, IndexError):
+                        pass
+                    continue
+                # A tqdm bar redraws with '\r'; the text-mode pipe makes every redraw a
+                # new line (2,700 'Re-scoring: 3%|...' lines in one log). Keep only the
+                # latest state of a bar: replace the previous line of the same bar.
+                _m = _TQDM_LINE.match(line)
+                _bar = _m.group(1) if _m else None
+                _same_bar = _bar is not None and _bar == _prev_bar
                 with _pipeline_lock:
-                    _pipeline_state["log"].append(line.rstrip())
-                if _partial:
-                    try: _partial.write(line.rstrip() + "\n")
+                    _lg = _pipeline_state["log"]
+                    if _same_bar and _lg:
+                        _lg[-1] = line
+                        _pipeline_state["rev"] = _pipeline_state.get("rev", 0) + 1   # SSE resends it
+                    else:
+                        _lg.append(line)
+                _prev_bar = _bar
+                # streamed copy: first and last state of each bar only
+                if _partial and (not _same_bar or _m.group(2) == "100"):
+                    try: _partial.write(line + "\n")
                     except Exception: _partial = None
             proc.wait()
             rc = proc.returncode
@@ -2058,15 +2452,31 @@ def pipeline_events(start: int = 0):
     def _generate():
         seen = max(0, start)
         idle = 0
+        sent_rev, sent_prog = None, None
         while True:
             with _pipeline_lock:
                 log      = _pipeline_state["log"]
                 running  = _pipeline_state["running"]
                 rc       = _pipeline_state["exit_code"]
                 log_file = _pipeline_state.get("log_file", "")
+                rev      = _pipeline_state.get("rev", 0)
+                prog     = (_pipeline_state.get("progress"), _pipeline_state.get("phase", ""))
+                last     = log[-1] if log else None
+            if sent_rev is None:
+                sent_rev = rev
             while seen < len(log):
                 yield f"data: {json.dumps({'line': log[seen]})}\n\n"
                 seen += 1
+                idle = 0
+                sent_rev = rev
+            if rev != sent_rev and last is not None and seen == len(log):
+                # a progress bar redrew its line: the client replaces its last line
+                yield f"data: {json.dumps({'line': last, 'replace': True})}\n\n"
+                sent_rev = rev
+                idle = 0
+            if prog != sent_prog and prog[0] is not None:
+                yield f"data: {json.dumps({'progress': prog[0], 'phase': prog[1]})}\n\n"
+                sent_prog = prog
                 idle = 0
             if not running:
                 yield f"data: {json.dumps({'done': True, 'exit_code': rc, 'log_file': log_file})}\n\n"
@@ -2082,6 +2492,280 @@ def pipeline_events(start: int = 0):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ── Rekordbox (rb_tool.py in the pipeline venv) ───────────────────────────────
+# The server venv has no pyrekordbox on purpose, so every Rekordbox action runs
+# rb_tool.py with the pipeline Python. It prints ONE JSON object and exits 0 (ok),
+# 2 (refused: Rekordbox open, -wal present, plan changed, ...) or 1 (crash).
+_RB_TOOL = _REPO / "rb_tool.py"
+_RB_TIMEOUT = {
+    "status": 30, "snapshots": 60,
+    # plan / import-check copy master.db (tens of MB) to a temp dir first.
+    "plan": 300, "import-check": 300,
+    # Writes: snapshot + staged copy + verify + swap; ~20 s on a 27 MB library, much
+    # more on a slow disk. They are never killed when this runs out (see _rb_call).
+    "snapshot": 900, "restore": 1800, "apply": 1800,
+}
+_rb_write_lock = threading.Lock()
+
+
+class _RbStillRunning(Exception):
+    """A write outlived its timeout; it keeps running in the background."""
+
+
+def _rb_call(cfg, args: list, *, write: bool = False, on_late_exit=None):
+    """Run `rb_tool.py <args>` and return (exit code, JSON payload).
+
+    Reads are killed when they run out of time. A write is NOT: killing it between
+    two file swaps would leave Rekordbox half old / half new. It is left to finish
+    in the background, on_late_exit() runs when it does (restore / apply release
+    _rb_write_lock there) and _RbStillRunning is raised."""
+    if not _RB_TOOL.exists():
+        raise HTTPException(404, "A STACKS file is missing (rb_tool.py). Run the STACKS installer again "
+                                 "to repair the install.")
+    timeout = _RB_TIMEOUT.get(args[0], 300)
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")     # rating list names are ★/☆
+    try:
+        proc = _subproc.Popen([_pipeline_python(cfg), str(_RB_TOOL)] + args, cwd=str(_REPO), env=env,
+                              stdin=_subproc.DEVNULL, stdout=_subproc.PIPE, stderr=_subproc.PIPE)
+    except OSError as e:
+        raise HTTPException(500, f"STACKS couldn't start its Rekordbox helper ({e}).")
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except _subproc.TimeoutExpired:
+        if write:
+            def _finish():
+                try:
+                    o, e = proc.communicate()
+                    print(f"[rekordbox] '{args[0]}' finished late (exit {proc.returncode}): "
+                          f"{o.decode('utf-8', 'replace').strip()[-500:]}")
+                finally:
+                    if on_late_exit:
+                        on_late_exit()
+            threading.Thread(target=_finish, daemon=True).start()
+            raise _RbStillRunning()
+        proc.kill()
+        proc.communicate()
+        raise HTTPException(504, "Rekordbox didn't answer in time. Try again in a moment.")
+    text = out.decode("utf-8", "replace").strip()
+    payload = None
+    for line in reversed(text.splitlines()):             # the JSON object is the last line
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                payload = json.loads(line)
+                break
+            except ValueError:
+                pass
+    if not isinstance(payload, dict):
+        tail = err.decode("utf-8", "replace").strip()[-800:]
+        print(f"[rekordbox] rb_tool {args[0]} gave no JSON (exit {proc.returncode}):\n{tail}")
+        raise HTTPException(500, "STACKS's Rekordbox helper stopped without an answer. "
+                                 "Details are in the STACKS console window.")
+    if proc.returncode == 1 or payload.get("error") == "crash":
+        tail = err.decode("utf-8", "replace").strip()[-2000:]
+        if tail:
+            print(f"[rekordbox] rb_tool {args[0]} crashed:\n{tail}")
+    return proc.returncode, payload
+
+
+def _rb_response(code: int, payload: dict):
+    """rb_tool's answer as an HTTP reply: 200 with the JSON as is, 409 for a refusal
+    (its message becomes `detail`, which the page shows), 500 for a crash."""
+    if code == 0:
+        return payload
+    msg = payload.get("message") or "Rekordbox refused the change."
+    if code == 2:
+        return JSONResponse(status_code=409, content={**payload, "detail": msg})
+    return JSONResponse(status_code=500, content={
+        **payload, "detail": f"STACKS's Rekordbox helper ran into a problem: {msg}"})
+
+
+def _rb_read(args: list):
+    cfg = _cfg()
+    return _rb_response(*_rb_call(cfg, args))
+
+
+def _rb_write(args: list):
+    """One Rekordbox write (restore / apply) at a time, and never while a pipeline
+    stage runs: restore replaces music.db and the sync ledger, apply rewrites the
+    ledger and master.db that the stages also write."""
+    cfg = _cfg()
+    if _update_state["phase"] in _UPDATE_BUSY:
+        raise HTTPException(409, "STACKS is installing an update and will close shortly.")
+    if not _rb_write_lock.acquire(blocking=False):
+        raise HTTPException(409, "STACKS is already writing to Rekordbox or restoring a backup. "
+                                 "Wait for it to finish.")
+    handed_off = False
+    try:
+        with _pipeline_lock:
+            if _pipeline_state["running"]:
+                raise HTTPException(409, "A pipeline stage is running. Wait for it to finish first.")
+        try:
+            return _rb_response(*_rb_call(cfg, args, write=True, on_late_exit=_rb_write_lock.release))
+        except _RbStillRunning:
+            handed_off = True                       # the background waiter releases the lock
+            raise HTTPException(504, "This is taking longer than expected but is still running. "
+                                     "Keep Rekordbox closed; check Settings › Rekordbox › Backups in a few minutes.")
+    finally:
+        if not handed_off:
+            _rb_write_lock.release()
+
+
+def _rb_arg(flag: str, value) -> str:
+    """'--flag=value' in one argument: a value that starts with '-' can't be taken for
+    an option (no shell is involved either way)."""
+    return f"{flag}={value}"
+
+
+@app.get("/api/rekordbox/status")
+def rekordbox_status():
+    """Running / -wal / version / cloud sign-in / writable. Cheap (no copy of the
+    library), so the page polls it every 2 s while it asks you to close Rekordbox."""
+    out = _rb_read(["status"])
+    if isinstance(out, dict):
+        out["writing"] = _rb_write_lock.locked()
+    return out
+
+
+@app.get("/api/rekordbox/snapshots")
+def rekordbox_snapshots():
+    return _rb_read(["snapshots"])
+
+
+class _RbSnapshotPayload(BaseModel):
+    reason: Optional[str] = None
+    pin: bool = False
+
+
+@app.post("/api/rekordbox/snapshot")
+def rekordbox_snapshot(payload: _RbSnapshotPayload):
+    """A backup now. reason "baseline" + pin takes the first-enable backup (only once).
+    Runs beside a stage or another write: rb_safety has its own lock for that."""
+    reason = re.sub(r"\s+", " ", (payload.reason or "manual")).strip()[:60] or "manual"
+    args = ["snapshot", _rb_arg("--reason", reason)] + (["--pin"] if payload.pin else [])
+    cfg = _cfg()
+    try:
+        return _rb_response(*_rb_call(cfg, args, write=True))
+    except _RbStillRunning:
+        raise HTTPException(504, "The backup is taking longer than expected but is still running. "
+                                 "Keep Rekordbox closed and look at the backup list again in a few minutes.")
+
+
+class _RbRestorePayload(BaseModel):
+    id: str
+    confirm: str
+    restore_ledger: bool = True
+    restore_music_db: bool = True
+
+
+@app.post("/api/rekordbox/restore")
+def rekordbox_restore(payload: _RbRestorePayload):
+    """Put a backup back. `confirm` must be the backup's id, typed by hand."""
+    if payload.confirm.strip() != payload.id.strip():
+        raise HTTPException(409, "Type the backup's name exactly to confirm the restore.")
+    args = ["restore", _rb_arg("--id", payload.id.strip()), _rb_arg("--confirm", payload.confirm.strip())]
+    if not payload.restore_ledger:
+        args.append("--no-ledger")
+    if not payload.restore_music_db:
+        args.append("--no-music-db")
+    return _rb_write(args)
+
+
+class _RbPlanPayload(BaseModel):
+    group_choice: Optional[dict] = None
+
+
+def _group_choice_arg(choice: Optional[dict]) -> list:
+    if not choice:
+        return []
+    return [_rb_arg("--group-choice", json.dumps({str(k): str(v) for k, v in choice.items()}))]
+
+
+@app.post("/api/rekordbox/plan")
+def rekordbox_plan(payload: Optional[_RbPlanPayload] = None):
+    """Preview of the Rekordbox tag setup (read-only; works on a copy of master.db).
+    The `hash` it returns is what /api/rekordbox/apply needs."""
+    return _rb_read(["plan"] + _group_choice_arg(payload.group_choice if payload else None))
+
+
+class _RbApplyPayload(BaseModel):
+    hash: str
+    group_choice: Optional[dict] = None
+
+
+@app.post("/api/rekordbox/apply")
+def rekordbox_apply(payload: _RbApplyPayload):
+    """Carry out the previewed tag setup. Refused (409, plan_changed) when Rekordbox or
+    the tag list changed since the preview. Without group_choice rb_tool uses the one
+    the preview was made with."""
+    h = payload.hash.strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{6,64}", h):
+        raise HTTPException(400, "Make a new preview first (the confirmation code is missing).")
+    return _rb_write(["apply", _rb_arg("--hash", h)] + _group_choice_arg(payload.group_choice))
+
+
+@app.get("/api/rekordbox/preview")
+def rekordbox_preview():
+    """The last Tag & Sync preview (db/rb_preview.json, written by pipeline_03 --preview),
+    so the confirm dialog can show its counts before anything is written."""
+    cfg = _cfg()
+    p = cfg.paths.db / "rb_preview.json" if cfg.paths.db else None
+    if not p or not p.is_file():
+        raise HTTPException(404, "No Tag & Sync preview yet. Run the preview first.")
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, f"Couldn't read the Tag & Sync preview ({e}). Run the preview again.")
+
+
+@app.get("/api/rekordbox/import-check")
+def rekordbox_import_check(since_last_tag: bool = False):
+    """Which library tracks Rekordbox has imported and analysed (read-only)."""
+    return _rb_read(["import-check"] + (["--since-last-tag"] if since_last_tag else []))
+
+
+# ── Embed: vibe re-score estimate ──────────────────────────────────────────────
+_RESCORE_S_PER_TRACK = 4.5      # measured: 4.4 s/track over 168 tracks
+
+
+@app.get("/api/embed/rescore-status")
+def embed_rescore_status():
+    """How many tracks the next Embed run re-scores for the new vibe tags
+    (features_version < 2), read-only. Counts tracks whose file is gone too, so the
+    time estimate runs slightly high."""
+    cfg = _cfg()
+    db = cfg.paths.music_db
+    empty = {"total": 0, "outdated": 0, "seconds_per_track": _RESCORE_S_PER_TRACK, "estimate_s": 0}
+    if not db or not db.exists():
+        return empty
+    try:
+        con = sqlite3.connect(f"file:{urllib.parse.quote(str(db))}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return empty
+    try:
+        try:
+            import vibe                                 # numpy only; no essentia
+            # Only what Embed will really re-score: not tracks whose file is gone, nor
+            # ones that failed before -- else the note would never go away.
+            counts = vibe.rescore_counts(con, exists=lambda p: to_path(p).exists())
+        except ImportError:
+            # Same rule as vibe.rescore_counts, for a server venv without numpy.
+            cols = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+            fv = "COALESCE(t.features_version, 0)" if "features_version" in cols else "0"
+            rows = con.execute(f"SELECT tm.track_path, {fv} FROM track_metadata tm LEFT JOIN tracks t "
+                               "ON t.path = tm.track_path WHERE tm.embeddings IS NOT NULL").fetchall()
+            counts = {"total": len(rows), "outdated": sum(1 for p, v in rows
+                                                          if 0 <= v < 2 and to_path(p).exists())}
+    except sqlite3.Error as e:
+        print(f"[embed] rescore-status: {e}")
+        return empty
+    finally:
+        con.close()
+    counts["seconds_per_track"] = _RESCORE_S_PER_TRACK
+    counts["estimate_s"] = int(counts["outdated"] * _RESCORE_S_PER_TRACK)
+    return counts
 
 
 @app.get("/api/slskd/downloads")
@@ -2181,13 +2865,18 @@ def update_ledger_spot(payload: _LedgerUpdatePayload):
     ledger_path = cfg.paths.ledger
     if not ledger_path:
         return {"ok": False, "error": "ledger path not configured"}
-    led = _load_ledger(cfg)
+    # Read the file itself (not the cached dict, which other requests share) and write it
+    # back atomically: a crash mid-write used to be able to truncate the whole ledger.
+    try:
+        led = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else {}
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, f"The sync ledger couldn't be read ({e}); nothing was changed.")
     key = to_key(payload.path)
     if key not in led:
         led[key] = {"path": payload.path}
     led[key]["spot"] = sorted(payload.tags)
     led[key]["last_sync"] = _dt.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
-    ledger_path.write_text(json.dumps(led, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(ledger_path, led)
     _ledger_cache["mtime"] = None  # invalidate cache
     return {"ok": True}
 

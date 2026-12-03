@@ -40,7 +40,7 @@ $required = @(
     'matching.py', 'fingerprint.py', 'pipeline_00_download.py', 'pipeline_01_embed.py',
     'pipeline_02_cluster.py', 'pipeline_03_tag.py', 'sp2slsk.py', '_sp_list_playlists.py',
     'sp_popularity.py', 'cluster_naming.py',
-    'rb_safety.py', 'rb_tags.py', 'rb_tool.py', 'tag_links.py', 'vibe.py',
+    'rb_safety.py', 'rb_tags.py', 'rb_tool.py', 'tag_links.py', 'tag_edits.py', 'vibe.py', 'slsk_match.py', 'library_merge.py',
     'assets\tag_catalog_default.json', 'assets\rb_mytag_template.json',
     'requirements.txt', 'requirements-pipeline.txt', 'constraints.txt', 'LICENSE',
     'start.sh', 'start_stacks.bat', 'web\index.html', 'web\favicon.svg', 'assets\stacks.ico',

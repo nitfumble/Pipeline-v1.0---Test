@@ -177,6 +177,76 @@ def test_version_parsing_and_ordering():
     assert parse_version("") is None
 
 
+def _catalog_codes(mutate, suffix=" [RB]"):
+    cat = config.default_tag_catalog()
+    mutate(cat)
+    return {p.code for p in config.validate_catalog(cat, suffix)}
+
+
+def _tag(cat, tid):
+    return next(t for t in cat["tags"] if t["id"] == tid)
+
+
+def test_default_catalog_is_valid_and_part_of_validate_detailed():
+    assert config.validate_catalog(config.default_tag_catalog()) == []
+    d = _data("")
+    d["tags"]["catalog"]["tags"][0]["name"] = ""
+    probs = [p for p in validate_detailed(d, GOOD_SECRETS, require_setup=False) if p.field == "tags"]
+    assert [p.code for p in probs] == ["tag_name_empty"]
+    assert not blocking_problems(probs)                  # the setup form isn't blocked by it
+
+
+def test_tag_names_must_be_unique_and_non_empty():
+    assert _catalog_codes(lambda c: _tag(c, "genre.house").update(name="techno")) == {"tag_name_duplicate"}
+    assert _catalog_codes(lambda c: _tag(c, "genre.house").update(name="  ")) == {"tag_name_empty"}
+
+
+def test_ids_and_sections_are_checked():
+    assert _catalog_codes(lambda c: _tag(c, "genre.house").update(id="genre.techno")) == {"tag_id_duplicate"}
+    assert _catalog_codes(lambda c: _tag(c, "genre.house").update(id="")) == {"tag_id_empty"}
+    assert _catalog_codes(lambda c: _tag(c, "genre.house").update(section="Mood")) == {"tag_section_invalid"}
+    assert _catalog_codes(lambda c: _tag(c, "genre.house").update(group="vibe")) == {"tag_section_invalid"}
+    assert _catalog_codes(lambda c: c["groups"].append({"id": "fifth", "rb_name": "Fifth"})) == {"tag_group_invalid"}
+    assert _catalog_codes(lambda c: c["groups"][1].update(rb_name="genre")) == {"tag_group_name_duplicate"}
+    assert _catalog_codes(lambda c: c.update(tags="nope")) == {"catalog_invalid"}
+
+
+def test_fifty_tags_per_rekordbox_group():
+    def add(n, in_rb=True):
+        def m(cat):
+            for i in range(n):
+                cat["tags"].append(config.make_tag("Genre", f"Extra {i}", catalog=cat, in_rb=in_rb))
+        return m
+    assert _catalog_codes(add(1)) == {"tag_group_full"}              # genre already has 50
+    assert _catalog_codes(add(3, in_rb=False)) == set()             # catalog-only tags don't count
+    def off(cat):
+        add(1)(cat)
+        cat["groups"][0]["in_rb"] = False                          # group not in Rekordbox at all
+    assert _catalog_codes(off) == set()
+    # Extras = Floor + Flag + Comp together: 25 now, room for 25 more
+    def extras(n):
+        return lambda cat: [cat["tags"].append(config.make_tag("Floor", f"Room {i}", catalog=cat))
+                            for i in range(n)]
+    assert _catalog_codes(extras(25)) == set()
+    assert _catalog_codes(extras(26)) == {"tag_group_full"}
+
+
+def test_spotify_list_names():
+    fits, too_long = "x" * 95, "x" * 96                             # + " [RB]" = 100 / 101
+    assert _catalog_codes(lambda c: _tag(c, "flag.favorite").update(name=fits)) == set()
+    assert _catalog_codes(lambda c: _tag(c, "flag.favorite").update(name=too_long)) == {"tag_sp_name_too_long"}
+    assert _catalog_codes(lambda c: _tag(c, "flag.favorite").update(name=too_long, sp_list=False)) == set()
+    # 'Bridge / Break' and 'Bridge - Break' would share one Spotify list
+    assert _catalog_codes(lambda c: _tag(c, "set_position.opener").update(name="Bridge - Break")) == \
+        {"tag_sp_name_duplicate"}
+    assert _catalog_codes(lambda c: _tag(c, "genre.techno").update(sp_list=True)) == {"tag_sp_list_auto"}
+
+
+def test_roles():
+    assert _catalog_codes(lambda c: _tag(c, "flag.sampler").update(role="remove")) == {"tag_role_duplicate"}
+    assert _catalog_codes(lambda c: _tag(c, "flag.sampler").update(role="delete")) == {"tag_role_invalid"}
+
+
 def _load_classify_vibe():
     """classify_vibe lives in a script that runs a whole pipeline on import, so pull
     just that function out of the source."""
@@ -185,7 +255,9 @@ def _load_classify_vibe():
     except ImportError:
         return None
     src = (Path(__file__).resolve().parent.parent / "pipeline_03_tag.py").read_text(encoding="utf-8")
-    fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "classify_vibe")
+    fn = next((n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "classify_vibe"), None)
+    if fn is None:
+        return None                                      # moved to vibe.py (its own tests cover it)
     ns = {"np": np,
           "VIBE_DANCE_T": {"chill": 0.30, "groovy": 0.50, "driving": 0.70},
           "MOOD_T": {k: 0.5 for k in ("party_p75", "party_p25", "party_p50", "sad_p75", "sad_p50",

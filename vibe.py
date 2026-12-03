@@ -100,6 +100,10 @@ INST = {
     "arpeggio": 0.32, "acid_synth": 0.50, "acid_bass": 0.20, "acid_genre": 0.08,
     "wobble_bass": 0.25, "wobble_genre": 0.03, "synth_lead": 0.67, "piano": 0.15,
 }
+# Library shares the old cuts produced on the author's library (Rekordbox, 1,611 tagged
+# tracks: Vocal 144 = 9%, Instrumental 732 = 45%). Re-scored rows keep those shares.
+VOCAL_SHARE        = 0.09
+INSTRUMENTAL_SHARE = 0.45
 INST_MAP = {   # label -> (instrument classes averaged, threshold)
     "Sub Bass Heavy":   (("bass",),                              INST["sub_bass"]),
     "Percussion Heavy": (("drums", "drummachine", "percussion"), INST["percussion"]),
@@ -313,20 +317,29 @@ def is_current(row) -> bool:
     return features_version(row) >= FEATURES_VERSION
 
 
-def rescore_counts(conn: sqlite3.Connection) -> dict:
-    """{"total": tracks with embeddings, "outdated": of those, scored before
-    FEATURES_VERSION}. Before pipeline_01 adds the column, every embedded track
-    counts as outdated. Read-only; for the UI's "N tracks will be re-scored"."""
-    total = conn.execute("SELECT COUNT(*) FROM track_metadata "
-                         "WHERE embeddings IS NOT NULL").fetchone()[0]
+def rescore_counts(conn: sqlite3.Connection, exists=None) -> dict:
+    """{"total": tracks with embeddings, "outdated": of those, what the next Embed run
+    re-scores}. Matches pipeline_01: tracks marked as failed (-FEATURES_VERSION) aren't
+    retried, and with `exists` (path -> bool) tracks whose file is gone aren't counted
+    either (pipeline_01 can't re-score them). Before pipeline_01 adds the column, every
+    embedded track counts. Read-only; for the UI's "N tracks will be re-scored"."""
     tcols = {r[1] for r in conn.execute("PRAGMA table_info(tracks)")}
-    if "features_version" not in tcols:
-        return {"total": total, "outdated": total}
-    outdated = conn.execute(
-        "SELECT COUNT(*) FROM tracks t JOIN track_metadata tm ON t.path = tm.track_path "
-        "WHERE tm.embeddings IS NOT NULL AND COALESCE(t.features_version, 0) < ?",
-        (FEATURES_VERSION,)).fetchone()[0]
-    return {"total": total, "outdated": outdated}
+    has_fv = "features_version" in tcols
+    rows = conn.execute(
+        "SELECT tm.track_path, " + ("COALESCE(t.features_version, 0) " if has_fv else "0 ")
+        + "FROM track_metadata tm LEFT JOIN tracks t ON t.path = tm.track_path "
+          "WHERE tm.embeddings IS NOT NULL").fetchall()
+    out = {"total": len(rows), "outdated": 0, "failed": 0, "no_file": 0}
+    for path, fv in rows:
+        if fv >= FEATURES_VERSION:
+            continue
+        if fv == -FEATURES_VERSION:
+            out["failed"] += 1
+        elif exists is not None and not exists(path):
+            out["no_file"] += 1
+        else:
+            out["outdated"] += 1
+    return out
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -432,7 +445,9 @@ def library_stats(rows, labels: Labels | None = None) -> dict:
         v = np.array([_mood_raw(mood, f, fs, er) for f, er in zip(feats, e_rank)], dtype=float)
         m_sorted[mood] = np.sort(v[np.isfinite(v)])
 
+    vp = np.array([_num(_get(r, "vocals_prob")) for r in cur], dtype=float)
     return {
+        "vocals_sorted":  np.sort(vp[np.isfinite(vp)]),     # Comp Vocal/Instrumental (re-scored rows)
         "version":        FEATURES_VERSION,
         "n":              len(cur),
         "excluded":       len(rows) - len(cur),
@@ -475,17 +490,18 @@ def classify(row, stats: dict) -> dict:
 
     pct = mood_scores(row, stats)
     ranked = sorted(pct.items(), key=lambda kv: -kv[1])
+    # Keep the k best moods (k <= MOOD_MAX, all in the library's top share) only where
+    # the cut is clear: mood k must beat mood k+1 by the margin. Try the largest k first;
+    # if no cut is clear (e.g. three near-tied moods), give no mood rather than a coin flip.
+    q = 0
+    while q < min(MOOD_MAX, len(ranked)) and ranked[q][1] >= MOOD_MIN_PCT:
+        q += 1
     moods = []
-    for i in range(min(MOOD_MAX, len(ranked))):
-        m, p = ranked[i]
-        if p < MOOD_MIN_PCT:
+    for k in range(q, 0, -1):
+        nxt = ranked[k][1] if k < len(ranked) else 0.0
+        if ranked[k - 1][1] - nxt >= MOOD_MARGIN:
+            moods = [m for m, _p in ranked[:k]]
             break
-        nxt = ranked[i + 1][1] if i + 1 < len(ranked) else 0.0
-        # The first mood may tie with a second qualifying one: both can be kept, the
-        # second slot decides. Otherwise the mood must beat the next by a margin.
-        if not (i == 0 and nxt >= MOOD_MIN_PCT and MOOD_MAX > 1) and p - nxt < MOOD_MARGIN:
-            break
-        moods.append(m)
     return {"energy": energy, "moods": moods}
 
 
@@ -516,18 +532,32 @@ def classify_genre(row, labels: Labels | None = None) -> list:
     return tags or [GENRE_FALLBACK]
 
 
-def classify_components(row, labels: Labels | None = None) -> list:
+def classify_components(row, labels: Labels | None = None, stats: dict | None = None) -> list:
     """Comp labels (without the "Comp - " prefix) from the vocals score, the
     instrument blob and MAEST genre scores. Missing vocals -> neither Vocal nor
-    Instrumental; missing instrument scores -> no instrument comps."""
+    Instrumental; missing instrument scores -> no instrument comps.
+
+    The absolute INST cuts were tuned on the old (44.1 kHz) scores. The re-scored voice
+    head reads much higher (median 0.18 -> 0.42 on a 148-track sample: "Vocal" would go
+    from 7 to 60 tracks), so for re-scored rows, with library `stats`, Vocal /
+    Instrumental are library-relative: the same shares of the library as the old cuts
+    gave (VOCAL_SHARE / INSTRUMENTAL_SHARE)."""
     labels = labels or default_labels()
     tags = []
     vp = _num(_get(row, "vocals_prob"))
     if np.isfinite(vp):
-        if vp >= INST["vocal"]:
-            tags.append("Vocal")
-        if vp < INST["instrumental"]:
-            tags.append("Instrumental")
+        vs = (stats or {}).get("vocals_sorted") if is_current(row) else None
+        if vs is not None and len(vs) >= MIN_LIBRARY:
+            r = _rank(vp, vs)
+            if r >= 1.0 - VOCAL_SHARE:
+                tags.append("Vocal")
+            if r < INSTRUMENTAL_SHARE:
+                tags.append("Instrumental")
+        else:
+            if vp >= INST["vocal"]:
+                tags.append("Vocal")
+            if vp < INST["instrumental"]:
+                tags.append("Instrumental")
 
     inst = decode_blob(_get(row, "instrument"))
     if inst is None or len(inst) != len(labels.instrument):
@@ -575,4 +605,4 @@ def track_tags(row, stats: dict, labels: Labels | None = None) -> dict:
     labels = labels or stats.get("labels") or default_labels()
     v = classify(row, stats)
     return {"genre": classify_genre(row, labels), "energy": v["energy"],
-            "moods": v["moods"], "components": classify_components(row, labels)}
+            "moods": v["moods"], "components": classify_components(row, labels, stats)}

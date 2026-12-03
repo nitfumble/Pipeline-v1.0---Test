@@ -44,8 +44,9 @@ import argparse
 import logging
 
 # Canonical path handling + atomic writes — single source of truth (dj_paths.py)
-from dj_paths import to_win, to_path, atomic_write_json
+from dj_paths import to_win, to_path, atomic_write_json, progress
 from config import load, resolve_model_dir
+import vibe     # one Genre/Vibe/Comp classifier for tags.json (here) and Rekordbox (pipeline_03)
 
 _parser = argparse.ArgumentParser(description="DJ Pipeline — Cluster & generate playlists")
 _parser.add_argument("--manual-params",action="store_true", help="Use MANUAL_* params instead of auto")
@@ -163,11 +164,13 @@ def _load_features(db_path: Path, maest_n: int) -> list[dict]:
         print(f"  !! DB not found: {db_path}")
         return []
     conn = sqlite3.connect(db_path)
-    rows = conn.execute("""
+    # features_version is added by the newer Embed stage; a DB it hasn't touched yet lacks it.
+    has_fv = any(r[1] == "features_version" for r in conn.execute("PRAGMA table_info(tracks)"))
+    rows = conn.execute(f"""
         SELECT
             t.path, t.bpm, t.genre,
             t.mood_aggressive, t.mood_relaxed, t.mood_sad, t.mood_party,
-            tm.embeddings, tm.genre_scores
+            tm.embeddings, tm.genre_scores, {"t.features_version" if has_fv else "NULL"}
         FROM tracks t
         JOIN track_metadata tm ON t.path = tm.track_path
         WHERE tm.embeddings IS NOT NULL
@@ -178,7 +181,7 @@ def _load_features(db_path: Path, maest_n: int) -> list[dict]:
     records = []
     no_file = 0
     for row in rows:
-        path, bpm, genre, agg, relaxed, sad, mood_party, emb_blob, gs_blob = row
+        path, bpm, genre, agg, relaxed, sad, mood_party, emb_blob, gs_blob, fver = row
         # A DB row whose file is gone has nothing to play: it used to be clustered
         # anyway (11% of the "library" in the 10 Oct run) and then dropped when the
         # playlists were written, leaving ghosts in clusters.json / tags.json.
@@ -203,16 +206,70 @@ def _load_features(db_path: Path, maest_n: int) -> list[dict]:
             "mood_party":      mood_party or 0.0,
             "emb": emb,
             "gs":  gs,
+            "fv":  int(fver or 0),
         })
     if no_file:
-        print(f"  Skipped {no_file} DB rows whose audio file is missing (run pipeline_01 to repair or report them)")
+        print(f"  Skipped {no_file} DB rows whose audio file is missing (run Embed & Register to repair or report them)")
+    # Embeddings from before and after the Embed re-score (44.1 vs 16 kHz) are not in the
+    # same space: mixed, the re-scored tracks would form their own clusters regardless of
+    # how they sound. While a re-score is unfinished, cluster one version only.
+    new = [r for r in records if r["fv"] >= vibe.FEATURES_VERSION]
+    if new and len(new) < len(records):
+        old_n = len(records) - len(new)
+        if len(new) >= len(records) / 2:
+            print(f"  !! {old_n} tracks aren't re-scored yet (Embed was stopped early?): they're left out "
+                  "of this clustering. Run Embed to finish, then Cluster again.")
+            records = new
+        else:
+            print(f"  !! Only {len(new)} tracks are re-scored so far: clustering uses the old scores for now "
+                  f"({len(new)} re-scored tracks left out). Run Embed to finish, then Cluster again.")
+            records = [r for r in records if r["fv"] < vibe.FEATURES_VERSION]
     return records
+
+
+def build_tags_json_tracks(db_path, paths, fallback_genre: dict, model_dir) -> dict:
+    """tags.json "tracks": {path: {genre, mood, danceability, components}} for `paths`.
+    Reads music.db itself (vibe.fetch_rows), not _load_features' records: those turn a
+    missing score into 0.0, and vibe must see it as missing (no tag, not "Chill").
+    The library stats cover every music.db row, as in pipeline_03, so both rank a track
+    against the same library. Tracks scored before the vibe update get Genre/Comp but
+    no Vibe until pipeline_01 has re-scored them."""
+    labels = vibe.default_labels(model_dir)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = vibe.fetch_rows(conn)
+    finally:
+        conn.close()
+    stats = vibe.library_stats(rows, labels)
+    by_path = {r["path"]: r for r in rows}
+    out, outdated = {}, 0
+    for p in paths:
+        row = by_path.get(p)
+        if row is None:
+            continue
+        t = vibe.track_tags(row, stats, labels)
+        if not vibe.is_current(row):
+            outdated += 1
+        genre = t["genre"] or ([fallback_genre[p]] if fallback_genre.get(p) else [])
+        out[p] = {
+            "genre":        genre,
+            "mood":         list(t["moods"]),
+            "danceability": [t["energy"]] if t["energy"] else [],
+            "components":   list(t["components"]),
+        }
+    if outdated:
+        print(f"  {outdated} tracks have no Vibe tags yet: they were scored before the vibe "
+              f"update and are re-scored on the next Embed run.")
+    elif stats["n"] < vibe.MIN_LIBRARY:
+        print(f"  No Vibe tags: fewer than {vibe.MIN_LIBRARY} scored tracks to compare against.")
+    return out
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 #%% Cell 1: Load features
 # ══════════════════════════════════════════════════════════════════════════════
 print("── Cell 1: Load features ──")
+progress(1, "Loading features")
 
 with open(LABEL_FILE) as f:
     maest_classes = json.load(f)["classes"]
@@ -282,16 +339,8 @@ for parent, indices in nonelec_idx.items():
     top_genres[override] = parent
 
 df["top_genre"] = top_genres
-
-# Multi-label genre list: all genres above GENRE_THRESHOLD per track
-_genre_lists = []
-for _i in range(len(df)):
-    _labels = [elec_names[_j] for _j, _s in enumerate(elec_scores[_i]) if _s >= GENRE_THRESHOLD]
-    for _parent, _indices in nonelec_idx.items():
-        if _indices and genre_mat_full[_i, _indices].max() >= 0.03:
-            _labels.append(_parent)
-    _genre_lists.append(_labels if _labels else ["Others"])
-df["genre_list"] = _genre_lists
+# (The per-track genre tags for tags.json come from vibe.py -- see 5a.7 -- so the UI
+#  and Rekordbox agree. top_genre above only names and colours the clusters.)
 
 # ── Build combined feature matrix ─────────────────────────────────────────────
 emb_mat   = np.stack(df["emb"].values).astype(np.float32)
@@ -320,6 +369,7 @@ print(f"  Feature matrix: {combined.shape}  "
 #%% Cell 2: UMAP
 # ══════════════════════════════════════════════════════════════════════════════
 print("\n── Cell 2: UMAP ──")
+progress(5, "Mapping the library")
 print(f"  n_neighbors={UMAP_N_NEIGHBORS}  min_dist={UMAP_MIN_DIST}  "
       f"n_components={UMAP_N_COMPONENTS}  metric={UMAP_METRIC}")
 
@@ -341,6 +391,7 @@ print(f"  UMAP output: {X_umap.shape}")
 #%% Cell 3: HDBSCAN parameter sweep
 # ══════════════════════════════════════════════════════════════════════════════
 print("\n── Cell 3: HDBSCAN sweep ──")
+progress(15, "Finding groups")
 
 bpm_arr = df["bpm"].values.astype(float)
 
@@ -430,6 +481,7 @@ if not _args.skip_sweep:
                 if ms >= mcs:
                     continue
                 done += 1
+                progress(15 + 45 * done / max(1, total), f"Finding groups {done}/{total}")
                 print(f"  [{done}/{total}] mcs={mcs:>4}  ms={ms:>2}  csm={csm:<4} ...", end=" ", flush=True)
 
                 labels_sw = hdbscan.HDBSCAN(
@@ -509,6 +561,7 @@ else:
 #%% Cell 4: Final clustering
 # ══════════════════════════════════════════════════════════════════════════════
 print("\n── Cell 4: Final clustering ──")
+progress(60, "Final grouping")
 
 if MANUAL_PARAMS:
     chosen_mcs = MANUAL_MIN_CLUSTER_SIZE
@@ -647,6 +700,7 @@ if len(cluster_summaries) > 20:
 #%% Cell 5: Generate playlists
 # ══════════════════════════════════════════════════════════════════════════════
 print("\n── Cell 5: Playlists ──")
+progress(70, "Writing playlists")
 
 # Build into temp dirs that live in the SAME parent as the final dirs, so the
 # swap is a same-directory atomic rename (no fragile cross-directory move).
@@ -741,6 +795,7 @@ print(f"  ✓ {CLUSTERS_JSON}  ({len(df)} tracks, {_clusters_payload['n_clusters
 # Same settings as the default 2D layout, one more dimension. Centred on the origin and
 # scaled so the furthest track sits at distance 1 (the viewer rotates around the origin).
 print("\n── Computing 3D UMAP layout for the map's 3D view ──")
+progress(80, "3D map layout")
 try:
     _X3 = umap.UMAP(
         n_neighbors=UMAP_N_NEIGHBORS, min_dist=0.1, n_components=3,
@@ -759,6 +814,7 @@ except Exception as _e3:
 
 # ── 5a.6: umap_projections.json — pre-computed 2D UMAP for map viewer parameter sweep ──
 print("\n── Computing 2D UMAP projection grid for map viewer ──")
+progress(85, "Map views")
 _PROJ_N = [10, 15, 30]
 _PROJ_D = [0.0, 0.1]
 _proj_paths = [str(df["path"].values[i]) for i in range(len(df))]
@@ -795,72 +851,21 @@ atomic_write_json(_PROJ_JSON, {
 print(f"  ✓ {_PROJ_JSON}  ({len(_proj_data)} projections)")
 
 # ── 5a.7: tags.json — auto-computed tag assignments for the web frontend ─────
-# Genre comes from MAEST genre scores (more accurate than the DB genre column).
-# Mood, danceability, vocal/instrumental come from Essentia analysis columns.
-# Users without Rekordbox (who skip pipeline_03) still get tags in the frontend.
+# Genre, Vibe and Comp come from vibe.py, the same classifier pipeline_03 uses for
+# Rekordbox, so a track shows the same tags in the UI as in Rekordbox. Users without
+# Rekordbox (who skip pipeline_03) still get these tags in the frontend.
+# Keys stay as the frontend reads them: "mood" = Vibe moods, "danceability" = the
+# Vibe energy tier (Chill/Groovy/Driving/Peak), "components" = Comp labels without
+# the "Comp - " prefix.
 print("\n── Writing tags.json (auto-computed tags) ──")
-
-_conn_t = sqlite3.connect(str(NEW_DB))
-_tag_extra = {r[0]: {"mood_happy": r[1], "danceability": r[2], "party_score": r[3], "vocals_prob": r[4]}
-              for r in _conn_t.execute(
-                  "SELECT path, mood_happy, danceability, party_score, vocals_prob FROM tracks WHERE path IS NOT NULL"
-              ).fetchall()}
-_conn_t.close()
-
-_path_to_maest      = dict(zip(df["path"].values, df["top_genre"].values))
-_path_to_maest_list = dict(zip(df["path"].values, df["genre_list"].tolist()))
-
-_MOOD_THRESH = 0.55
-_DANCE_HI    = 0.65
-_DANCE_LO    = 0.30
-_VOCAL_HI    = 0.65
-_VOCAL_LO    = 0.30
-_PARTY_HI    = 0.75
-
-_track_tags = {}
-for _, _r in df.iterrows():
-    _path    = _r["path"]
-    _bpm_v   = float(_r["bpm"] or 0)
-    _ex      = _tag_extra.get(_path, {})
-    _mood_agg = float(_r["mood_aggressive"] or 0)
-    _mood_hap = float(_ex.get("mood_happy") or 0)
-    _mood_rel = float(_r["mood_relaxed"] or 0)
-    _mood_sad = float(_r["mood_sad"] or 0)
-    _mood_par = float(_r["mood_party"] or 0)
-    _dance    = float(_ex.get("danceability") or 0)
-    _party    = float(_ex.get("party_score") or 0)
-    _vocals   = float(_ex.get("vocals_prob") or 0)
-
-    _mood_tags = []
-    if _mood_agg > _MOOD_THRESH: _mood_tags.append("Aggressive")
-    if _mood_hap > _MOOD_THRESH: _mood_tags.append("Euphoric")
-    if _mood_rel > _MOOD_THRESH: _mood_tags.append("Deep")
-    if _mood_sad > _MOOD_THRESH: _mood_tags.append("Melancholic")
-    if _mood_par > _MOOD_THRESH: _mood_tags.append("Uplifting")
-
-    _dance_tags = []
-    if _dance > _DANCE_HI:
-        _dance_tags.append("Driving" if _bpm_v > 132 else "Groovy")
-    elif _dance < _DANCE_LO:
-        _dance_tags.append("Chill")
-    if _party > _PARTY_HI:
-        _dance_tags.append("Peak")
-
-    _comp_tags = []
-    if _vocals > _VOCAL_HI:    _comp_tags.append("Vocal")
-    elif _vocals < _VOCAL_LO:  _comp_tags.append("Instrumental")
-
-    _track_tags[_path] = {
-        "genre":        _path_to_maest_list.get(_path) or [_path_to_maest.get(_path, _r["genre"] or "")],
-        "mood":         _mood_tags,
-        "danceability": _dance_tags,
-        "components":   _comp_tags,
-    }
-
+progress(95, "Saving")
+_track_tags = build_tags_json_tracks(NEW_DB, df["path"].values, dict(zip(df["path"].values, df["top_genre"].values)),
+                                     TRAINED_DIR)
 _tags_payload = {
-    "generated": _dt.now().isoformat(timespec="seconds"),
-    "n_tracks":  len(_track_tags),
-    "tracks":    _track_tags,
+    "generated":        _dt.now().isoformat(timespec="seconds"),
+    "features_version": vibe.FEATURES_VERSION,
+    "n_tracks":         len(_track_tags),
+    "tracks":           _track_tags,
 }
 TAGS_JSON.parent.mkdir(parents=True, exist_ok=True)
 atomic_write_json(TAGS_JSON, _tags_payload)
@@ -1075,4 +1080,4 @@ if not _args.skip_viz:
         print(f"  Visualisation error: {e}")
 
 print("\n✓ Pipeline 02 complete.")
-print("  Next: pipeline_03_tag.py")
+print("  Next: Tag & Sync.")

@@ -157,6 +157,8 @@ html[data-theme="light"] .bar-fill{background:#7340B5;}
 .chip-warn{border-color:rgba(255,107,74,.4);color:var(--accent-warn);}
 .chip-ok{border-color:rgba(74,207,94,.4);color:var(--accent-signal);}
 .chip-editable{padding-right:5px;}
+.chip-pending{border-style:dashed !important;border-color:var(--accent) !important;}
+.chip-removed{text-decoration:line-through;opacity:.55;border-style:dashed !important;}
 input[type=checkbox]{accent-color:var(--accent-purple);}
 .legend-item input{accent-color:var(--accent-signal) !important;}
 .chip-x{cursor:pointer;opacity:.6;font-size:10px;padding:0 2px;}
@@ -376,6 +378,52 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
 .browse-row.is-file{color:var(--text-dim);}
 .browse-row.empty{color:var(--text-faint);cursor:default;}
 .browse-row.empty:hover{background:none;}
+
+/* ===== REKORDBOX TAGS, BACKUPS, TAG LIST EDITOR ===== */
+.rb-sub{margin:-2px 0 4px 24px;}
+.rb-sub .setup-checkbox-row{margin-bottom:2px;}
+.rb-sub-hint{font-size:11px;color:var(--text-faint);margin:-4px 0 10px 24px;line-height:1.45;}
+.rb-status{font-size:12px;color:var(--text-dim);margin:2px 0 10px;line-height:1.5;}
+.rb-status:empty{display:none;}
+.rb-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;}
+.rb-snaps{border:1px solid var(--line);border-radius:var(--radius);max-height:230px;overflow-y:auto;margin-bottom:8px;}
+.rb-snap-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border-bottom:1px solid var(--line-soft);font-size:12px;}
+.rb-snap-row:last-child{border-bottom:none;}
+.rb-snap-main{flex:1;min-width:0;}
+.rb-snap-meta{font-size:11px;color:var(--text-faint);line-height:1.5;}
+.rb-note{background:var(--bg-raised);border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px;font-size:12px;color:var(--text-dim);line-height:1.5;margin:8px 0;}
+.rb-note.warn{background:var(--accent-warn-dim);border-color:rgba(255,107,74,.35);color:var(--accent-warn);}
+.rb-list{margin:6px 0 10px;padding-left:20px;}
+.rb-list li{margin-bottom:6px;}
+table.rb-kv{width:auto;font-size:12px;margin:6px 0;}
+.rb-kv td{padding:2px 12px 2px 0;border:none;}
+.rb-kv td.n{font-family:var(--font-mono);text-align:right;color:var(--text-primary);}
+.rb-scroll{max-height:160px;overflow-y:auto;font-family:var(--font-mono);font-size:11px;background:var(--bg-void);border:1px solid var(--line-soft);
+  border-radius:var(--radius);padding:6px 8px;margin:6px 0;word-break:break-all;line-height:1.6;}
+.stage-card .sc-note{font-size:11.5px;color:var(--accent-purple);background:var(--accent-purple-dim);border-radius:var(--radius);padding:6px 9px;margin-bottom:10px;line-height:1.45;}
+.te-card{max-width:800px;}
+.te-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;}
+.te-group{border:1px solid var(--line);border-radius:var(--radius);margin-bottom:12px;}
+.te-group-head{display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--bg-raised);border-bottom:1px solid var(--line);flex-wrap:wrap;}
+.te-group-head input[type=text]{width:190px;font-weight:600;padding:5px 8px;}
+.te-group-head label{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-dim);}
+.te-group.off .te-section{opacity:.55;}
+.te-count{margin-left:auto;font-family:var(--font-mono);font-size:11px;color:var(--text-dim);}
+.te-count.over{color:var(--accent-warn);}
+.te-section{padding:2px 12px 8px;}
+.te-section summary{cursor:pointer;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--text-faint);padding:7px 0;user-select:none;}
+.te-row{display:flex;align-items:center;gap:10px;padding:3px 0;font-size:12px;flex-wrap:wrap;}
+.te-name{flex:1;min-width:180px;display:flex;align-items:center;gap:4px;}
+.te-name input[type=text]{flex:1;min-width:0;padding:4px 7px;font-size:12px;}
+.te-prefix{font-family:var(--font-mono);font-size:11px;color:var(--text-faint);white-space:nowrap;}
+.te-row label{display:flex;align-items:center;gap:4px;color:var(--text-dim);white-space:nowrap;font-size:11.5px;}
+.te-x{background:none;border:none;color:var(--text-faint);font-size:13px;padding:2px 5px;}
+.te-x:hover{color:var(--accent-warn);}
+.te-note{flex-basis:100%;font-size:11px;color:var(--accent-purple);line-height:1.4;}
+.te-note:empty{display:none;}
+.te-group > .te-note{padding:6px 12px 0;}
+.te-add{display:flex;gap:6px;margin-top:6px;}
+.te-add input[type=text]{flex:1;max-width:260px;padding:4px 7px;font-size:12px;}
 </style>
 </head>
 <body>
@@ -421,11 +469,12 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
       <div class="setup-error" id="sw-err-slskd_password"></div>
     </div>
 
-    <div class="setup-step-label">3 · Rekordbox <span class="setup-optional">optional</span></div>
+    <div class="setup-step-label">3 · Rekordbox &amp; tags <span class="setup-optional">optional</span></div>
     <div class="setup-checkbox-row">
       <input type="checkbox" id="sw-rb-enabled">
       <label for="sw-rb-enabled">Sync tags and playlists with Rekordbox</label>
     </div>
+    <div class="setup-hint" id="sw-rb-found" style="font-size:11px;color:var(--text-faint);margin:-6px 0 10px 24px;display:none;"></div>
     <div class="setup-field" id="sw-rb-master-row" data-field="rekordbox_master_db">
       <label for="sw-rb-master">Rekordbox database file (master.db)</label>
       <div class="setup-input-row">
@@ -433,6 +482,21 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
         <button type="button" class="btn" data-browse-file="sw-rb-master">Browse…</button>
       </div>
       <div class="setup-error" id="sw-err-rekordbox_master_db"></div>
+    </div>
+    <div id="sw-rb-sub" class="rb-sub">
+      <div class="setup-checkbox-row">
+        <input type="checkbox" id="sw-rb-smart">
+        <label for="sw-rb-smart">STACKS Tag Playlists in Rekordbox</label>
+      </div>
+    </div>
+    <div class="rb-sub-hint" id="sw-rb-smart-hint">Smart playlists in a “STACKS Tag Playlists” folder: one per tag, plus Not Tagged, Recently Added and Rating lists. Your own playlists are never changed.</div>
+    <div class="setup-checkbox-row">
+      <input type="checkbox" id="sw-sp-taglists">
+      <label for="sw-sp-taglists">Spotify tag lists</label>
+    </div>
+    <div class="rb-sub-hint">One Spotify playlist per tag (“Flag - Favorite [RB]”): add a track to the list and it gets the tag. Download makes missing lists; Spotify doesn't let apps make folders, so drag them into a folder yourself.</div>
+    <div class="rb-actions">
+      <button type="button" class="btn btn-sm" id="sw-edit-tags" title="Choose which tags STACKS writes to Rekordbox and keeps as Spotify lists">Edit tag list…</button>
     </div>
 
     <div class="setup-actions">
@@ -501,6 +565,11 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
       <div class="setup-hint" id="sp-slsk-dir-hint" style="font-size:11px;color:var(--text-faint);">Where slskd saves downloads before STACKS files them into your library. Leave empty for the default.</div>
       <div class="setup-error" id="sp-err-soulseek_dir"></div>
     </div>
+    <div class="setup-checkbox-row">
+      <input type="checkbox" id="sp-slsk-share">
+      <label for="sp-slsk-share">Share my library on Soulseek</label>
+    </div>
+    <div class="setup-hint" style="font-size:11px;color:var(--text-faint);margin:-4px 0 12px 24px;">Many Soulseek users give people who share nothing a low priority or refuse them, which costs you results and queue places. When this is on, others can see and download the files in your library folder (it uses upload bandwidth). Takes effect the next time slskd starts.</div>
     <div style="margin-bottom:12px;">
       <button type="button" class="btn btn-sm" id="sp-slskd-config" title="Open slskd.yml in Notepad (read-only reference: STACKS rewrites this file from these settings every time it launches slskd, keeping the previous one as slskd.yml.bak)">slskd config ↗</button>
     </div>
@@ -518,6 +587,32 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
       </div>
       <div class="setup-error" id="sp-err-rekordbox_master_db"></div>
     </div>
+    <div id="sp-rb-sub" class="rb-sub">
+      <div class="setup-checkbox-row">
+        <input type="checkbox" id="sp-rb-smart">
+        <label for="sp-rb-smart">STACKS Tag Playlists in Rekordbox</label>
+      </div>
+    </div>
+    <div class="rb-sub-hint" id="sp-rb-smart-hint">Smart playlists in a “STACKS Tag Playlists” folder: one per tag, plus Not Tagged, Recently Added and Rating lists. Your own playlists are never changed.</div>
+    <div class="setup-checkbox-row">
+      <input type="checkbox" id="sp-sp-taglists">
+      <label for="sp-sp-taglists">Spotify tag lists</label>
+    </div>
+    <div class="rb-sub-hint">One Spotify playlist per tag (“Flag - Favorite [RB]”): add a track to the list and it gets the tag. Download makes missing lists; Spotify doesn't let apps make folders, so drag them into your “<span id="sp-sp-folder">Rekordbox Tags</span>” folder yourself.</div>
+    <div class="rb-actions">
+      <button type="button" class="btn btn-sm" id="sp-edit-tags" title="Choose which tags STACKS writes to Rekordbox and keeps as Spotify lists">Edit tag list…</button>
+      <button type="button" class="btn btn-sm" id="sp-rb-setup" title="Preview what changes in Rekordbox's My Tags, then apply it (backed up first)">Set up tags in Rekordbox…</button>
+    </div>
+    <div id="sp-rb-status" class="rb-status"></div>
+
+    <div class="setup-step-label">Rekordbox backups &amp; rollback</div>
+    <div id="sp-rb-hold"></div>
+    <div id="sp-rb-snaps" class="rb-snaps"></div>
+    <div class="rb-actions">
+      <button type="button" class="btn btn-sm" id="sp-rb-snap-now" title="Back up Rekordbox's library, STACKS's track list and sync ledger now">Back up now</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="sp-rb-snap-refresh" title="Reload the list">↻</button>
+    </div>
+    <div class="setup-hint" style="font-size:11px;color:var(--text-faint);margin:-4px 0 10px;line-height:1.45;">STACKS backs up Rekordbox's library (with its own track list and sync ledger) before every write to Rekordbox, and keeps the newest ones. The first backup is kept for good. Restore puts all of it back.</div>
 
     <div class="setup-step-label">Spotify Auth</div>
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px;">
@@ -547,6 +642,10 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
     <div class="setup-checkbox-row">
       <input type="checkbox" id="sp-key-alpha">
       <label for="sp-key-alpha">Show keys as note names (Am, F#…) — default is Camelot wheel (1A, 4B…)</label>
+    </div>
+    <div class="setup-checkbox-row">
+      <input type="checkbox" id="sp-advanced-args">
+      <label for="sp-advanced-args">Show advanced run options (test and troubleshooting options on the Pipeline cards, e.g. Debug, Dry run, Workers)</label>
     </div>
 
     <div class="setup-actions">
@@ -835,7 +934,7 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
         <div id="tagdiff-edit-mode" class="view-fill-mode">
           <div class="guardrail-note" style="margin-bottom:14px;">
             <svg viewBox="0 0 24 24" fill="none"><path d="M12 9v4M12 16.5h.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5"/></svg>
-            <div>Edits here write to the ledger immediately (same write path pipe03 uses). RB and Spotify drift accordingly until synced from the Authority diff above.</div>
+            <div id="tagedit-note">Your edits are saved right away and written to Rekordbox by the next <b>Tag &amp; Sync</b> (after its preview). Tags synced with Spotify follow there too. Dashed tags are waiting for that run. Genre / Vibe / Comp tags you remove here are not added back by STACKS.</div>
           </div>
           <div class="panel panel-fill">
             <table>
@@ -860,7 +959,7 @@ html[data-theme="light"] .log-console{background:#ffffff;color:var(--text-primar
         <div class="panel-title" style="margin-bottom:8px;">Soulseek daemon</div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
           <span id="slskd-badge" class="badge badge-ok" style="font-size:11px;">checking…</span>
-          <button class="btn" id="btn-slskd-launch" style="display:none;padding:3px 10px;font-size:12px;" title="Start the Soulseek daemon (required for p00)">Launch slskd</button>
+          <button class="btn" id="btn-slskd-launch" style="display:none;padding:3px 10px;font-size:12px;" title="Start the Soulseek daemon (needed for Download & Sync)">Launch slskd</button>
           <button class="btn" id="btn-slskd-open"   style="display:none;padding:3px 10px;font-size:12px;">Open web UI ↗</button>
           <button class="btn" id="btn-slskd-stop"   style="display:none;padding:3px 10px;font-size:12px;" title="Stop the Soulseek daemon">Stop slskd</button>
         </div>
@@ -982,18 +1081,30 @@ function toWinClient(p){ let s=String(p).replace(/\\/g,'/'); if(s.startsWith('/m
 function setsEqual(a,b){ if(a.size!==b.size) return false; for(const x of a) if(!b.has(x)) return false; return true; }
 
 /* =====================================================================
-   TAXONOMY (mirrors the real config)
+   TAXONOMY (the tag list from config: /api/config/tags)
    ===================================================================== */
-let GENRE_TAGS = []; // populated from /api/tracks/genres on boot
+let GENRE_TAGS = []; // genres found in the library, from /api/tracks/genres on boot
 let SYNC_TAG_NAMES = new Set(); // populated from /api/config/sync-tags on boot
-const VIBE_TAGS = ["Chill","Groovy","Driving","Peak","Dark","Euphoric","Aggressive","Hypnotic","Uplifting","Melancholic","Deep","Dramatic"];
-const COMP_TAGS = ["Vocal","Instrumental","Comp - Acid Line","Comp - Arpeggio","Comp - Beat","Comp - Brass","Comp - Organic","Comp - Percussion Heavy","Comp - Piano / Keys","Comp - Strings","Comp - Sub Bass Heavy","Comp - Synth Lead","Comp - Wobble Bass"];
-const SET_POSITION_TAGS = ["Opener","Warm Up","Build Up","Plateau","Riser","Peak Time","Bridge / Break","Build Down","Closer","After Hours"];
-const FLOOR_TAGS = ["Main Floor","Second Room","Outdoor Stage","Afterhours"];
-const FLAG_TAGS = ["Needs Review","Low Quality","Duplicate Candidate","Favorite"];
-const EXTRAS_TAGS = [...FLOOR_TAGS, "Flag - Recently Added", ...FLAG_TAGS, ...COMP_TAGS];
-const GROUPS = {Genre:GENRE_TAGS, "Set Position":SET_POSITION_TAGS, Vibe:VIBE_TAGS, Extras:EXTRAS_TAGS};
+let TAG_CATALOG = null;         // tags.catalog, from /api/config/tags (boot + after the editor saves)
 const GROUP_KEYS = ["Genre","Set Position","Vibe","Extras"];
+const GROUP_KEY_BY_ID = {genre:"Genre", set_position:"Set Position", vibe:"Vibe", extras:"Extras"};
+// Tag names per group, in catalog order (the tag dropdowns and filters). Filled by
+// _rebuildTagGroups(); tracks may still carry names the catalog no longer has --
+// the filters add those as they find them.
+const GROUPS = {Genre:[], "Set Position":[], Vibe:[], Extras:[]};
+function _rebuildTagGroups(){
+  const out = {Genre:[], "Set Position":[], Vibe:[], Extras:[]};
+  ((TAG_CATALOG && TAG_CATALOG.tags) || []).forEach(t=>{
+    const k = GROUP_KEY_BY_ID[t.group];
+    if(k && t.name && !out[k].includes(t.name)) out[k].push(t.name);
+  });
+  GENRE_TAGS.forEach(g=>{ if(!out.Genre.includes(g)) out.Genre.push(g); });
+  GROUP_KEYS.forEach(k=>{ GROUPS[k] = out[k]; });
+}
+function applyTagCatalog(info){
+  if(info && info.catalog) TAG_CATALOG = info.catalog;
+  _rebuildTagGroups();
+}
 
 /* =====================================================================
    MOCK DATA
@@ -1023,36 +1134,8 @@ function genScenePath(artist,title){
   const year = pick([2024,2025,2026]); const code = pick(LABEL_CODES); const grp = pick(["SCENE/TECH","SCENE/DRUM","SCENE/HOUSE","WEB_RIPS"]);
   return `${grp}/${year}/${artist}-${title.replace(/[^a-zA-Z0-9]+/g,"_")}-WEB-${year}-${code}/01-${artist}-${title.toLowerCase().replace(/[^a-z0-9]+/g,"_")}.mp3`;
 }
-function assignTags(clusterDef){
-  const g = [clusterDef.genre || pick(GENRE_TAGS)];
-  if(baseRng()<0.3){ const e=pick(GENRE_TAGS); if(!g.includes(e)) g.push(e); }
-  const v = [pick(VIBE_TAGS)];
-  if(baseRng()<0.45){ const e=pick(VIBE_TAGS); if(!v.includes(e)) v.push(e); }
-  const sp = baseRng()<0.7 ? [pick(SET_POSITION_TAGS)] : [];
-  const ex = [];
-  if(baseRng()<0.3) ex.push(pick(EXTRAS_TAGS));
-  if(baseRng()<0.12){ const e=pick(EXTRAS_TAGS); if(!ex.includes(e)) ex.push(e); }
-  return {Genre:g, "Set Position":sp, Vibe:v, Extras:ex};
-}
 function flattenTags(tagsObj){ return [].concat(tagsObj.Genre, tagsObj["Set Position"], tagsObj.Vibe, tagsObj.Extras); }
 function cloneTags(tagsObj){ return {Genre:[...tagsObj.Genre], "Set Position":[...tagsObj["Set Position"]], Vibe:[...tagsObj.Vibe], Extras:[...tagsObj.Extras]}; }
-
-let trackSeq = 1;
-function makeTrack(clusterDef){
-  const isNoise = clusterDef.id === "noise";
-  const bpm = Math.round(rand(clusterDef.bpm[0], clusterDef.bpm[1]));
-  const tags = assignTags(clusterDef);
-  return {
-    id: "t"+(trackSeq++), title: genTitle(), artist: genArtist(),
-    bpm, key: genKey(), cluster_id: clusterDef.id, tags, autoTags: cloneTags(tags),
-    danceability: Math.round(rand(30,97)), sp_popularity: randInt(0,100),
-    vocals_prob: rand(0,1), rating: Math.round(rand(0,5)*2)/2, party_score: Math.round(rand(20,95)),
-    preference_score: Math.round(rand(10,99)),
-    mood_aggressive: rand(0,1), mood_happy: rand(0,1), mood_relaxed: rand(0,1), mood_party: rand(0,1),
-    duration: randInt(195,430), addedDaysAgo: rand(0,90),
-    x:0, y:0, // assigned by layout
-  };
-}
 
 const METRIC_COLUMNS = [
   {key:"danceability", label:"Danceability (Essentia)", fmt:"bar100", get:t=>t.danceability},
@@ -1108,7 +1191,9 @@ const STATE = {
   sbMapPin: null,
   clustersShowAllTags: false,
   lastRunTimestamp: null,
-  config: { rekordbox_enabled: true, download_enabled: true, keyAlpha: localStorage.getItem("keyAlpha") === "true" },
+  // Rekordbox off until /api/setup says otherwise: the Tag stage is hidden without it.
+  config: { rekordbox_enabled: false, download_enabled: true, sp_tag_lists_enabled: false, rb_smart_playlists: false,
+            keyAlpha: localStorage.getItem("keyAlpha") === "true" },
 };
 
 async function loadRealData(){
@@ -1238,13 +1323,13 @@ const NAV = [
 function buildSidebar(){
   const nav = document.getElementById("sidebar");
   nav.innerHTML = NAV.map(item=>`<div class="nav-item${item.id==='tracks'?' active':''}" data-view="${item.id}">${ICONS[item.id]}<span class="label">${item.label}</span></div>`).join("")
-    + `<div class="nav-foot">Stacks v0.50.1 preview<br>non-shipped version<br><br><span style="color:var(--accent-purple)">Made By: Bart Wolfs</span><br><button class="btn btn-sm" id="btn-bug-report" style="margin-top:6px;width:100%;font-size:11px;">Report bug ↗</button></div>`;
+    + `<div class="nav-foot"><span id="nav-version">STACKS</span><br><br><span style="color:var(--accent-purple)">Made By: Bart Wolfs</span><br><button class="btn btn-sm" id="btn-bug-report" style="margin-top:6px;width:100%;font-size:11px;">Report bug ↗</button></div>`;
   nav.querySelectorAll(".nav-item").forEach(el=> el.addEventListener("click", ()=> switchView(el.dataset.view)));
   document.getElementById("btn-bug-report").addEventListener("click", async ()=>{
     try{
       const data = await fetch("/api/pipeline/runs?limit=3").then(r=>r.json());
       const runs = (data.runs||[]).slice().reverse().slice(0,3);
-      let body = "Bug report from Stacks v0.50.1\n\n";
+      let body = `Bug report from STACKS${_bootVersion ? " v" + _bootVersion : ""}\n\n`;
       for(const r of runs){
         body += `=== Session: ${r.ts} · ${r.stage} · ${r.ok?"ok":"FAIL"} ===\n`;
         if(r.log_file){
@@ -1323,29 +1408,37 @@ function toast(msg){
   requestAnimationFrame(()=>{ el.style.opacity=1; el.style.transform="translateY(0)"; });
   setTimeout(()=>{ el.style.opacity=0; el.style.transform="translateY(6px)"; setTimeout(()=>el.remove(),250); }, 3400);
 }
-/* Small modal dialog. buttons: [{label, primary, onClick(dlg)}]; onClick returning false keeps
-   it open. Returns {el, body, setBusy(bool), close()} so callers can show progress inside. */
+/* Small modal dialog. buttons: [{label, primary, warn, key, disabled, onClick(dlg)}]; onClick
+   returning false keeps it open. Returns {el, body, setBusy(bool), setButtons(list), button(key),
+   close()} so callers can show progress inside and swap the buttons for the next step. */
 function showDialog(title, bodyHtml, buttons){
   const ov = document.createElement("div");
   ov.className = "setup-overlay";
   ov.innerHTML = `<div class="setup-card" style="max-width:480px;">
     <h1 style="margin:0 0 10px;font-size:17px;">${escapeHtml(title)}</h1>
     <div class="dlg-body" style="font-size:12.5px;line-height:1.55;color:var(--text-dim);">${bodyHtml}</div>
-    <div class="setup-actions" style="gap:8px;"></div></div>`;
+    <div class="setup-actions" style="gap:8px;flex-wrap:wrap;"></div></div>`;
   const actions = ov.querySelector(".setup-actions");
   const dlg = { el: ov, body: ov.querySelector(".dlg-body"),
     close(){ ov.remove(); },
-    setBusy(b){ actions.querySelectorAll("button").forEach(x=> x.disabled = b); } };
-  (buttons || [{label:"OK", primary:true}]).forEach(bt=>{
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "btn" + (bt.primary ? " btn-primary" : "");
-    b.textContent = bt.label;
-    b.addEventListener("click", async ()=>{
-      const keep = bt.onClick ? await bt.onClick(dlg) : undefined;
-      if(keep !== false) dlg.close();
-    });
-    actions.appendChild(b);
-  });
+    setBusy(b){ actions.querySelectorAll("button").forEach(x=> x.disabled = b); },
+    button(key){ return actions.querySelector(`button[data-key="${key}"]`); },
+    setButtons(list){
+      actions.innerHTML = "";
+      (list || [{label:"OK", primary:true}]).forEach(bt=>{
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn" + (bt.primary ? " btn-primary" : "") + (bt.warn ? " btn-warn" : "");
+        if(bt.key) b.dataset.key = bt.key;
+        if(bt.disabled) b.disabled = true;
+        b.textContent = bt.label;
+        b.addEventListener("click", async ()=>{
+          const keep = bt.onClick ? await bt.onClick(dlg) : undefined;
+          if(keep !== false) dlg.close();
+        });
+        actions.appendChild(b);
+      });
+    } };
+  dlg.setButtons(buttons);
   document.body.appendChild(ov);
   return dlg;
 }
@@ -1471,7 +1564,12 @@ async function checkServerRestart(){
   let v;
   try{ v = await (await fetch("/api/version", {cache:"no-store"})).json(); }catch(_){ return null; }
   if(!v || !v.boot_id) return null;
-  if(_bootId === null){ _bootId = v.boot_id; _bootVersion = v.version; return v; }
+  if(_bootId === null){
+    _bootId = v.boot_id; _bootVersion = v.version;
+    const nv = document.getElementById("nav-version");      // sidebar footer: the real version
+    if(nv && v.version) nv.textContent = "STACKS v" + v.version;
+    return v;
+  }
   if(v.boot_id !== _bootId){
     const pill = document.getElementById("pill-reload");
     document.getElementById("pill-reload-text").textContent =
@@ -1666,13 +1764,18 @@ function renderLegend(){
   el.querySelectorAll(".legend-item").forEach(label=>{
     const cid = +label.querySelector("input").dataset.cluster;
     label.addEventListener("mouseenter", ()=>{
+      const byId = new Map(STATE.tracks.map(tr=>[tr.id, tr]));
       document.querySelectorAll(".map-dot").forEach(d=>{
-        const t = STATE.tracks.find(tr=>tr.id===d.dataset.trackId);
+        const t = byId.get(d.dataset.trackId);
         if(!t || t.cluster_id !== cid) d.classList.add("map-hover-dim");
       });
+      MAP3D.hoverCluster = cid;                    // the 3D view lights the group up too
+      if(MAP3D.on) map3dDraw();
     });
     label.addEventListener("mouseleave", ()=>{
       document.querySelectorAll(".map-dot").forEach(d=> d.classList.remove("map-hover-dim"));
+      MAP3D.hoverCluster = null;
+      if(MAP3D.on) map3dDraw();
     });
   });
 }
@@ -1725,7 +1828,8 @@ function hideTooltip(){ document.getElementById("map-tooltip").style.display = "
    Colours, legend filters and the cluster method follow the 2D map's state.
    ===================================================================== */
 const MAP3D = { on:false, loaded:false, data:null, idx:null, yaw:0.7, pitch:-0.35, zoom:1,
-                spin:true, drag:null, sel:null, raf:0, proj:[], sprites:new Map(), hoverId:null };
+                spin:true, drag:null, sel:null, raf:0, proj:[], sprites:new Map(), hoverId:null,
+                hoverCluster:null };       // legend hover: that group lights up, the rest fades
 async function map3dLoad(){
   if(MAP3D.loaded) return MAP3D.data;
   try{
@@ -1783,13 +1887,16 @@ function map3dDraw(){
   pts.sort((a, b)=> a.z - b.z);                                    // far first, near drawn on top
   const base = Math.max(2.2, 3.6 * Math.sqrt(MAP3D.zoom));
   const sel = MAP3D.sel, selR2 = sel ? sel.r*sel.r : 0;
+  const hc = MAP3D.hoverCluster;
   for(const q of pts){
     const t = q.t, c = clusterById(t.cluster_id) || STATE.noise;
     const active = STATE.map.activeClusters.has(t.cluster_id);
-    const r = (t.cluster_id === noiseId ? base*0.75 : base) * q.p;
+    const lit = hc !== null && t.cluster_id === hc;
+    const r = (t.cluster_id === noiseId ? base*0.75 : base) * q.p * (lit ? 1.25 : 1);
     const depth = (q.z + 1) / 2;                                   // 0 far .. 1 near
     const inSel = !!sel && active && ((q.x-sel.x)**2 + (q.y-sel.y)**2 <= selR2);
-    ctx.globalAlpha = active ? (sel && !inSel ? 0.25 : 0.45 + 0.55*depth) : 0.06;
+    ctx.globalAlpha = hc !== null ? (lit ? 1 : 0.05)
+      : active ? (sel && !inSel ? 0.25 : 0.45 + 0.55*depth) : 0.06;
     ctx.drawImage(map3dSprite(c.color), q.x - r, q.y - r, r*2, r*2);
     if(inSel || (!sel && STATE.map.selection.has(t.id)) || t.id === MAP3D.hoverId){
       ctx.globalAlpha = 1; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.2;
@@ -2676,11 +2783,23 @@ function renderTagDiff(){
   wirePlayButtons("tagdiff-tbody");
   renderTagAuthPager("tagdiff-pager", total, page);
 }
+const PENDING_TIP = "Written to Rekordbox by the next Tag & Sync";
 function tagGroupCellHtml(t, group){
   const opts = GROUPS[group].filter(v=> !t.tags[group].includes(v));
+  const pend = t.tags_pending || {add:[], remove:[]};
+  const canEdit = !!STATE.config.rekordbox_enabled;
+  const chips = t.tags[group].map(x=>{
+    const p = pend.add.includes(x);
+    return `<span class="chip chip-editable${p?" chip-pending":""}"${p?` title="${PENDING_TIP}"`:""}>${escapeHtml(x)}`
+      + (canEdit ? `<span class="chip-x" data-remove="${escapeHtml(x)}">✕</span>` : "") + `</span>`;
+  });
+  // removals waiting for the Tag run: shown struck through in the group they came from
+  ((t.tags_base||{})[group]||[]).filter(x=> pend.remove.includes(x)).forEach(x=>{
+    chips.push(`<span class="chip chip-removed" title="Removed: ${PENDING_TIP}">${escapeHtml(x)}</span>`);
+  });
   return `<td class="tag-group-cell" data-row="${t.id}" data-group="${group}">
-    <div class="chips">${t.tags[group].map(x=>`<span class="chip chip-editable">${escapeHtml(x)}<span class="chip-x" data-remove="${escapeHtml(x)}">✕</span></span>`).join("")}</div>
-    <select class="add-tag-select"><option value="">+ add…</option>${opts.map(o=>`<option value="${o}">${o}</option>`).join("")}</select>
+    <div class="chips">${chips.join("")}</div>
+    ${canEdit ? `<select class="add-tag-select"><option value="">+ add…</option>${opts.map(o=>`<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join("")}</select>` : ""}
   </td>`;
 }
 function tagEditRowInner(t){
@@ -2688,7 +2807,11 @@ function tagEditRowInner(t){
       <div><div style="font-weight:500;">${escapeHtml(t.title)}</div><div class="dim" style="font-size:11px;">${escapeHtml(t.artist)}</div></div></div></td>
     ${GROUP_KEYS.map(g=> tagGroupCellHtml(t,g)).join("")}`;
 }
+const TAGEDIT_NOTE_ON = document.getElementById("tagedit-note")?.innerHTML || "";
 function renderTagEdit(){
+  const note = document.getElementById("tagedit-note");
+  if(note) note.innerHTML = STATE.config.rekordbox_enabled ? TAGEDIT_NOTE_ON
+    : "Rekordbox is off in Settings, so tags can only be viewed here. Turn it on to edit tags: the <b>Tag &amp; Sync</b> step writes them to Rekordbox.";
   const all = tagAuthTrackList();
   const page = STATE.tagAuthUI.page; const total = all.length;
   const pageRows = all.slice(page*TA_PAGE_SIZE, (page+1)*TA_PAGE_SIZE);
@@ -2708,7 +2831,12 @@ function _saveTags(t){
   fetch("/api/tags/save", {
     method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({path: t.id, tags: t.tags}),
-  }).catch(e=> console.warn("tag save failed", e));
+  }).then(async r=>{
+    const d = await r.json().catch(()=> ({}));
+    if(!r.ok){ toast(d.detail || "Couldn't save the tag edit", "error"); return; }
+    t.tags_pending = d.pending || {add:[], remove:[]};
+    refreshTagRow(t);
+  }).catch(e=>{ console.warn("tag save failed", e); toast("Couldn't save the tag edit", "error"); });
 }
 function wireTagEditDelegated(){
   const tbody = document.getElementById("tagedit-tbody");
@@ -2773,66 +2901,67 @@ const PIPELINE_STAGES = [
     args:[
       {flag:"--extra-playlists", label:"Extra playlists", kind:"playlist-picker", desc:"Download from additional Spotify playlists — opens a selection modal"},
       {flag:"--retry-failed",    label:"Retry failed",    kind:"toggle",     desc:"Re-attempt Soulseek downloads that previously failed or timed out"},
-      {flag:"--debug",           label:"Debug (1 track)", kind:"toggle",     desc:"Process only one track — fast sanity-check without touching the full library"},
-      {flag:"--slsk-only",       label:"Soulseek only",   kind:"toggle",     desc:"Skip yt-dlp; source everything via Soulseek only", exclusiveGroup:"source"},
-      {flag:"--ytdlp-only",      label:"yt-dlp only",     kind:"toggle",     desc:"Skip Soulseek; source everything via yt-dlp only", exclusiveGroup:"source"},
-      {flag:"--reconcile-dry",   label:"Reconcile dry-run", kind:"toggle",   desc:"Show what the reconciler would clean up without actually changing anything"},
-      {flag:"--sweep", label:"Sweep", kind:"select", options:[
+      // advanced:true = testing / troubleshooting options, shown only with Settings ›
+      // Display › "Show advanced run options" (hidden ones are not sent either).
+      {flag:"--debug",           label:"Debug (1 track)", kind:"toggle", advanced:true, desc:"Process only one track — fast sanity-check without touching the full library"},
+      {flag:"--slsk-only",       label:"Soulseek only",   kind:"toggle", advanced:true, desc:"Skip yt-dlp; source everything via Soulseek only", exclusiveGroup:"source"},
+      {flag:"--ytdlp-only",      label:"yt-dlp only",     kind:"toggle", advanced:true, desc:"Skip Soulseek; source everything via yt-dlp only", exclusiveGroup:"source"},
+      {flag:"--reconcile-dry",   label:"Reconcile dry-run", kind:"toggle", advanced:true, desc:"Show what the reconciler would clean up without actually changing anything"},
+      {flag:"--sweep", label:"Sweep", kind:"select", advanced:true, options:[
         {value:"", text:"Sweep: off"}, {value:"all", text:"Sweep: all sources"}, {value:"manual", text:"Sweep: manual"},
         {value:"bandcamp", text:"Sweep: bandcamp"}, {value:"beatport", text:"Sweep: beatport"}, {value:"soulseek", text:"Sweep: soulseek"},
       ], desc:"Re-scan a source folder for unregistered files that exist on disk but aren't in the ledger"},
+      // Only with the Spotify tag lists on. Off still READS the lists (ledger memberships,
+      // Spotify IDs, popularity depend on them); it only stops queueing their tracks.
+      {flag:"--include-tag-lists", offFlag:"--no-tag-lists", label:"Tag lists", kind:"toggle", default:true, showIf:"sp_tag_lists_enabled",
+       desc:"Also download the tracks in your Spotify tag lists (“… [RB]”). Off: the lists are still read, but nothing new is downloaded from them"},
     ]},
-  { id:"p01", script:"pipeline_01.py", label:"Embed & Register", manual:false,
+  { id:"p01", script:"pipeline_01_embed.py", label:"Embed & Register", manual:false,
     desc:"Run Essentia analysis, extract embeddings, write new rows to the ledger.",
     args:[
-      {flag:"--commit-every",  label:"Commit every",  kind:"number",        desc:"Write a DB checkpoint every N tracks (lower = safer on crash)", default:10, placeholder:"10"},
-      {flag:"--debug",         label:"Debug",          kind:"toggle_number", desc:"Process only the first N tracks — for quick testing", default:1},
-      {flag:"--workers",       label:"Workers",        kind:"number",        desc:"Parallel CPU workers for Essentia (0 = auto-detect)", placeholder:"auto"},
+      {flag:"--commit-every",  label:"Commit every",  kind:"number", advanced:true, desc:"Write a DB checkpoint every N tracks (lower = safer on crash)", default:10, placeholder:"10"},
+      {flag:"--debug",         label:"Debug",          kind:"toggle_number", advanced:true, desc:"Process only the first N tracks — for quick testing", default:1},
+      {flag:"--workers",       label:"Workers",        kind:"number", advanced:true, desc:"Parallel CPU workers for Essentia (0 = auto-detect)", placeholder:"auto"},
     ]},
   { id:"rb_import", script:null, label:"Import to Rekordbox", manual:true,
-    desc:"Drag the audio/ folder into Rekordbox and let it analyze the new tracks. This step happens in Rekordbox itself — it can't be triggered from here." },
-  { id:"p02", script:"pipeline_02.py", label:"Cluster & Generate Playlists", manual:false,
+    desc:"Drag the new tracks (the audio folder in your library) into Rekordbox's Collection and let it analyse them. This happens in Rekordbox itself. Then press Done: STACKS checks which tracks Rekordbox has. Tag & Sync skips the others and tags them on a later run." },
+  { id:"p02", script:"pipeline_02_cluster.py", label:"Cluster & Generate Playlists", manual:false,
     desc:"UMAP + HDBSCAN over embeddings, build cluster playlists.",
     args:[
-      {flag:"--manual-params", label:"Manual params",    kind:"toggle", desc:"Use the manual_min_cluster_size / manual_min_samples values from config instead of running a sweep"},
-      {flag:"--skip-viz",      label:"Skip visualisation", kind:"toggle", desc:"Skip the matplotlib cluster-plot PNG (faster if you don't need the image)"},
-      {flag:"--skip-sweep",    label:"Skip sweep",       kind:"toggle", desc:"Skip the HDBSCAN parameter sweep and use the last known best or manual params"},
+      {flag:"--manual-params", label:"Manual params",    kind:"toggle", advanced:true, desc:"Use the manual_min_cluster_size / manual_min_samples values from config instead of running a sweep"},
+      {flag:"--skip-viz",      label:"Skip visualisation", kind:"toggle", advanced:true, desc:"Skip the matplotlib cluster-plot PNG (faster if you don't need the image)"},
+      {flag:"--skip-sweep",    label:"Skip sweep",       kind:"toggle", advanced:true, desc:"Skip the HDBSCAN parameter sweep and use the last known best or manual params"},
     ]},
-  { id:"p03", script:"pipeline_03.py", label:"Tag & Sync", manual:false,
-    desc:"Diff the ledger against RB MyTags / Spotify and write tag changes.",
+  // Run = preview (--preview, writes nothing) -> summary dialog -> --apply <hash>.
+  // runStage() adds those arguments itself; see _p03Args / showTagPreview.
+  { id:"p03", script:"pipeline_03_tag.py", label:"Tag & Sync", manual:false,
+    desc:"Previews the tag changes, then writes them to Rekordbox's My Tags (and your Spotify tag lists when they're on). Rekordbox must be closed; STACKS backs it up before every write.",
     args:[
-      {flag:"--dry-run",        label:"Dry run",          kind:"toggle", desc:"Show what would change without writing anything"},
-      {flag:"--apply-taxonomy", label:"Apply taxonomy",   kind:"toggle", desc:"Re-run the full tag taxonomy pass before diffing"},
-      {flag:"--overwrite",      label:"Overwrite all",    kind:"toggle", desc:"Force-write tags even for tracks that already match — useful after a taxonomy rename"},
-      {flag:"--m3u8",           label:"Export .m3u8",     kind:"toggle", desc:"Write tag groups as .m3u8 playlist files instead of syncing to Rekordbox"},
-      {flag:"--commit-every",   label:"Commit every",     kind:"number", desc:"Write a Rekordbox checkpoint every N tracks (lower = safer on crash)", placeholder:"500"},
+      {flag:"--overwrite", label:"Overwrite tags", kind:"toggle", desc:"Re-tag Genre / Vibe / Comp everywhere, also on tracks you tagged yourself. Off: only tracks without a tag in that group get one, and nothing is removed"},
     ]},
 ];
 const UTILITY_SCRIPTS = [
   { id:"sp2slsk", script:"sp2slsk.py", label:"Upgrade yt-dlp → Soulseek", manual:false,
     desc:"Re-source ytdlp-downloaded tracks from Soulseek when a higher-quality match exists. Moves the old file to bin/ and updates the ledger; DB paths stay valid.",
     args:[
-      {flag:"--dry-run", label:"Dry run", kind:"toggle", desc:"Show what would be upgraded without moving any files"},
-      {flag:"--limit",   label:"Limit",   kind:"number", desc:"Cap the number of tracks to attempt upgrading in this run", placeholder:"all"},
+      {flag:"--dry-run", label:"Dry run", kind:"toggle", advanced:true, desc:"Show what would be upgraded without moving any files"},
+      {flag:"--search-all", label:"Search all again", kind:"toggle", desc:"Also search the tracks that found nothing in the last day (normally they wait until tomorrow)"},
+      {flag:"--limit",   label:"Limit",   kind:"number", advanced:true, desc:"Cap the number of tracks to attempt upgrading in this run", placeholder:"all"},
     ]},
 ];
 function findStage(id){ return PIPELINE_STAGES.find(s=>s.id===id) || UTILITY_SCRIPTS.find(s=>s.id===id); }
 function _activePipelineStages(){
   return PIPELINE_STAGES.filter(s => {
     if(s.id === "p00"      && !STATE.config.download_enabled)   return false;
-    if(s.id === "rb_import" && !STATE.config.rekordbox_enabled) return false;
+    // Tag & Sync only writes Rekordbox tags (and the Spotify lists that go with them).
+    if((s.id === "rb_import" || s.id === "p03") && !STATE.config.rekordbox_enabled) return false;
     return true;
   });
 }
-
-const LOG_LINES = {
-  p00:["searching Spotify playlists for new tracks","slskd search: {n} candidates found","downloading via Soulseek","yt-dlp fallback triggered for {n} tracks","reconcile: {n} ghost ledger entries found"],
-  p01:["essentia analysis: track {n}/1830","embedding extracted (1280d)","genre vector computed (519d)","commit: {n} tracks written to ledger"],
-  p02:["umap fit: n_neighbors=30, n_components=20","hdbscan: min_cluster_size=50","{n} clusters formed, 27% noise","writing cluster playlists"],
-  p03:["diffing ledger vs RB MyTags","clearing auto-assigned tag groups","writing {n} MyTag rows","skipped {n} tracks — no signal"],
-  sp2slsk:["scanning ledger for ytdlp-sourced tracks","slskd search: {n} candidates","upgrading {n} files to Soulseek source","moved {n} old files to bin/"],
-};
-function logLine(stageId){ return pick(LOG_LINES[stageId]).replace("{n}", randInt(4,1830)); }
+// An argument with showIf:"<STATE.config key>" only exists while that setting is on;
+// advanced:true ones only with Settings › Display › "Show advanced run options".
+function _advancedArgs(){ try{ return localStorage.getItem("advancedArgs")==="1"; }catch(e){ return false; } }
+function _argShown(a){ return (!a.showIf || !!STATE.config[a.showIf]) && (!a.advanced || _advancedArgs()); }
 
 const PIPELINE = { running:false, current:null, progress:0, stageStatus:{}, stageLastRun:{}, manualDone:{}, awaitingManual:false, pendingNext:null, log:[], intervalId:null, fullRunLogFiles:[] };
 [...PIPELINE_STAGES, ...UTILITY_SCRIPTS].forEach(s=>{ PIPELINE.stageStatus[s.id]="idle"; PIPELINE.stageLastRun[s.id]=null; });
@@ -2843,7 +2972,7 @@ function initPipelineArgs(){
   [...PIPELINE_STAGES, ...UTILITY_SCRIPTS].forEach(s=>{
     STATE.pipelineArgs[s.id] = {};
     (s.args||[]).forEach(a=>{
-      if(a.kind==="toggle") STATE.pipelineArgs[s.id][a.flag] = false;
+      if(a.kind==="toggle") STATE.pipelineArgs[s.id][a.flag] = !!a.default;
       else if(a.kind==="select") STATE.pipelineArgs[s.id][a.flag] = "";
       else if(a.kind==="number") STATE.pipelineArgs[s.id][a.flag] = a.default ?? "";
       else if(a.kind==="toggle_number") STATE.pipelineArgs[s.id][a.flag] = {on:false, n:a.default??1};
@@ -2851,25 +2980,13 @@ function initPipelineArgs(){
     });
   });
 }
-function buildArgString(stageId){
-  const stage = findStage(stageId); if(!stage || !stage.args) return "";
-  const vals = STATE.pipelineArgs[stageId]; const parts = [];
-  stage.args.forEach(a=>{
-    const v = vals[a.flag];
-    if(a.kind==="toggle"){ if(v) parts.push(a.flag); }
-    else if(a.kind==="select"){ if(v){ parts.push(a.flag); if(v!=="all") parts.push(v); } }
-    else if(a.kind==="number"){ if(v!==undefined && v!==null && v!=="") parts.push(a.flag, v); }
-    else if(a.kind==="toggle_number"){ if(v && v.on){ parts.push(a.flag); if(v.n!=null && v.n!=="") parts.push(v.n); } }
-    else if(a.kind==="playlist-picker"){ if(v && v.length > 0) parts.push(`--extra-playlists(${v.length})`); }
-  });
-  return parts.join(" ");
-}
 function buildArgList(stageId){
   const stage = findStage(stageId); if(!stage || !stage.args) return [];
   const vals = STATE.pipelineArgs[stageId]; const parts = [];
   stage.args.forEach(a=>{
+    if(!_argShown(a)) return;
     const v = vals[a.flag];
-    if(a.kind==="toggle"){ if(v) parts.push(a.flag); }
+    if(a.kind==="toggle"){ if(v) parts.push(a.flag); else if(a.offFlag) parts.push(a.offFlag); }
     else if(a.kind==="select"){ if(v){ parts.push(a.flag); if(v!=="all") parts.push(v); } }
     else if(a.kind==="number"){ if(v!=null && v!=="") parts.push(a.flag, String(v)); }
     else if(a.kind==="toggle_number"){ if(v && v.on){ parts.push(a.flag); if(v.n!=null && v.n!=="") parts.push(String(v.n)); } }
@@ -2879,7 +2996,7 @@ function buildArgList(stageId){
 }
 function renderArgControlsHtml(stage){
   const vals = STATE.pipelineArgs[stage.id];
-  return (stage.args||[]).map(a=>{
+  return (stage.args||[]).filter(_argShown).map(a=>{
     const tip = a.desc ? ` title="${escapeHtml(a.desc)}"` : "";
     if(a.kind==="toggle"){
       const active = !!vals[a.flag];
@@ -2916,34 +3033,37 @@ function renderStageCardHtml(stage, order){
     const done = PIPELINE.manualDone[stage.id];
     const _active = _activePipelineStages();
     const awaiting = PIPELINE.awaitingManual && PIPELINE.pendingNext!=null && _active[PIPELINE.pendingNext-1] && _active[PIPELINE.pendingNext-1].id===stage.id;
+    // Import to Rekordbox: "Done" reads Rekordbox (read-only) and reports which tracks it has.
+    const control = stage.id === "rb_import"
+      ? `<div style="display:flex;align-items:center;gap:8px;">
+          ${done && !awaiting ? `<span class="badge badge-ok">done</span>` : ""}
+          <button type="button" class="btn btn-sm${awaiting?' btn-stage-run':''}" data-manual-check="${stage.id}"
+            title="Check which new tracks Rekordbox has imported and analysed">${done && !awaiting ? "Check again" : "Done"}</button></div>`
+      : `<label class="dim" style="display:flex;align-items:center;gap:6px;font-size:12px;">
+        <input type="checkbox" data-manual-done="${stage.id}" ${done?"checked":""}> Mark as done</label>`;
     return `<div class="stage-card${awaiting?' awaiting':''}" id="stage-card-${stage.id}">
       <span class="sc-order">${order}</span>
       <div class="sc-name">${stage.label}</div>
       <span class="badge" style="margin-bottom:8px;display:inline-block;">manual step</span>
       <div class="sc-desc">${stage.desc}</div>
-      <label class="dim" style="display:flex;align-items:center;gap:6px;font-size:12px;">
-        <input type="checkbox" data-manual-done="${stage.id}" ${done?"checked":""}> Mark as done</label>
+      ${control}
     </div>`;
   }
   const status = PIPELINE.stageStatus[stage.id];
   const lastRun = PIPELINE.stageLastRun[stage.id];
-  const metaHtml = status==="running" ? `<span class="badge badge-live">running · ${Math.round(PIPELINE.progress)}%</span>`
+  const metaHtml = status==="running" ? `<span class="badge badge-live">running · ${Math.round(PIPELINE.progress)}%${PIPELINE.phase ? " · "+escapeHtml(PIPELINE.phase) : ""}</span>`
     : lastRun ? `last run: ${fmtAgoMs(lastRun)}` : "never run";
-  const cmd = `$ python3.11 ${stage.script}${buildArgString(stage.id) ? " "+buildArgString(stage.id) : ""}`;
-  let desc = stage.desc;
-  if(stage.id === "p03" && !STATE.config.rekordbox_enabled){
-    desc = "Export manual tags as .m3u8 playlists into playlists/flags/";
-  }
+  const desc = stage.desc;
+  const note = stage.id === "p01" ? _rescoreNoteHtml() : "";
   const p00Locked = stage.id === "p00" && !_slskdReady;
   const btnDisabled = status==="running" || p00Locked;
   const btnLabel = p00Locked ? "Launch slskd first" : (status==="running" ? "Running…" : "Run");
   return `<div class="stage-card${status==='running'?' running':''}" id="stage-card-${stage.id}">
     ${order!=null ? `<span class="sc-order">${order}</span>` : ""}
     <div class="sc-name">${stage.label}</div>
-    <div class="sc-script">${stage.script}</div>
     <div class="sc-desc">${desc}</div>
+    ${note}
     <div class="sc-args">${renderArgControlsHtml(stage)}</div>
-    <div class="sc-cmd">${escapeHtml(cmd)}</div>
     <div class="sc-meta">${metaHtml}</div>
     <button class="${btnDisabled?'btn btn-sm':'btn btn-sm btn-stage-run'}" data-run="${stage.id}" ${btnDisabled?"disabled":""} title="Run this pipeline stage">${btnLabel}</button>
   </div>`;
@@ -2952,6 +3072,27 @@ function buildStageGrid(){
   const active = _activePipelineStages();
   document.getElementById("stage-grid").innerHTML = active.map((s,i)=> renderStageCardHtml(s, i+1)).join("");
   document.getElementById("utility-grid").innerHTML = UTILITY_SCRIPTS.map(s=> renderStageCardHtml(s, null)).join("");
+}
+/* Embed card: how many tracks the next run re-scores for the new vibe tags
+   (/api/embed/rescore-status). Unknown / none -> no note. */
+let RESCORE = null;
+function _fmtHours(sec){
+  sec = Number(sec) || 0;
+  if(sec < 3600) return Math.max(1, Math.round(sec/60)) + " min";
+  return (Math.round(sec/360)/10) + " h";
+}
+function _rescoreNoteHtml(){
+  const n = RESCORE ? Number(RESCORE.outdated) || 0 : 0;
+  if(!n) return "";
+  const est = RESCORE.estimate_s != null ? RESCORE.estimate_s : n * (RESCORE.seconds_per_track || 4.5);
+  return `<div class="sc-note">${n.toLocaleString()} track${n===1?"":"s"} will be re-scored for the new vibe tags on the next run (~${_fmtHours(est)}, once).
+    The Library Map clusters will change. Genre, Vibe and Comp tags are re-evaluated: Tag & Sync shows every change in its preview before anything is written.</div>`;
+}
+function loadRescoreStatus(){
+  return fetch("/api/embed/rescore-status").then(r=> r.ok ? r.json() : null).then(d=>{
+    RESCORE = d;
+    if(!PIPELINE.running || PIPELINE.current !== "p01") refreshStageCard("p01");
+  }).catch(()=>{});
 }
 function refreshStageCard(stageId){
   const el = document.getElementById("stage-card-"+stageId);
@@ -3032,19 +3173,27 @@ function _slskdPreFlight(){
       return false;
     }
     if(!st.running){
+      const waitReady = async ()=>{
+        // Wait until slskd is up and logged in to Soulseek: starting the download
+        // stage earlier made it find slskd unreachable and skip Soulseek all run.
+        appendPipelineLog("  waiting for slskd to start and log in to Soulseek…");
+        const ready = await waitForSlskd({timeoutMs:90000, needLogin:true});
+        if(ready){ appendPipelineLog("✓ slskd is ready — continuing pipeline…"); _slskdReady = true; }
+        else if(_slskdLastFailure) appendPipelineLog("⚠ " + _slskdLastFailure.split("\n")[0] + " — continuing; Soulseek is skipped this run.");
+        else appendPipelineLog("⚠ slskd didn't get ready within 90 s — continuing; Soulseek may be skipped this run.");
+        refreshSlskdPanel();
+      };
+      if(st.starting){                // launched a moment ago (e.g. the Launch button)
+        appendPipelineLog("  slskd is still starting…");
+        return waitReady().then(()=>true);
+      }
       appendPipelineLog("▷ slskd not running — launching…");
       return fetch("/api/slskd/launch", {method:"POST"})
         .then(r=>r.json())
         .then(async res=>{
           if(res.ok){
             _slskdUrl = res.browser_url || res.url || _slskdUrl;
-            // Wait until slskd is up and logged in to Soulseek: starting the download
-            // stage earlier made it find slskd unreachable and skip Soulseek all run.
-            appendPipelineLog("  waiting for slskd to start and log in to Soulseek…");
-            const ready = await waitForSlskd({timeoutMs:90000, needLogin:true});
-            if(ready){ appendPipelineLog("✓ slskd is ready — continuing pipeline…"); _slskdReady = true; }
-            else appendPipelineLog("⚠ slskd didn't get ready within 90 s — continuing; Soulseek may be skipped this run.");
-            refreshSlskdPanel();
+            await waitReady();
           } else {
             appendPipelineLog(`⚠ slskd couldn't be started — ${res.detail||"see the STACKS console window for details"}`);
           }
@@ -3070,13 +3219,24 @@ function _slskdUsable(st, needLogin){
   if(!st || !st.running || !st.ui_ready) return false;
   return !(needLogin && st.soulseek && !/LoggedIn/i.test(st.soulseek));
 }
-async function waitForSlskd({timeoutMs=60000, needLogin=false}={}){
+// Why the last wait gave up early (the server saw the launched slskd die or hang).
+let _slskdLastFailure = null;
+function _slskdStage(st){
+  if(!st || (!st.running && st.starting)) return "Starting slskd…";
+  if(!st.running) return "Waiting for slskd to start…";
+  if(!st.ui_ready) return "slskd is up — loading its page…";
+  return "slskd is up — logging in to Soulseek…";
+}
+async function waitForSlskd({timeoutMs=60000, needLogin=false, onProgress=null}={}){
   const t0 = Date.now();
+  _slskdLastFailure = null;
   while(Date.now() - t0 < timeoutMs){
     let st = null;
     try{ st = await fetch("/api/slskd/status").then(r=>r.json()); }catch(_){}
     if(st) _slskdUrl = st.browser_url || st.url || _slskdUrl;
     if(_slskdUsable(st, needLogin)) return st;
+    if(st && st.launch_failed){ _slskdLastFailure = st.launch_failed; return null; }
+    if(onProgress){ try{ onProgress(st); }catch(_){} }
     await new Promise(r=> setTimeout(r, 1000));
   }
   return null;
@@ -3096,7 +3256,8 @@ function _slskdPlaceholderTab(){
   return w;
 }
 async function openSlskdWhenReady(w){
-  const st = await waitForSlskd({timeoutMs:60000});
+  const tabText = t=>{ if(w && !w.closed){ try{ w.document.body.textContent = t; }catch(_){} } };
+  const st = await waitForSlskd({timeoutMs:60000, onProgress: s=> tabText(_slskdStage(s))});
   const url = (st && (st.browser_url || st.url)) || _slskdUrl;
   if(st){
     if(w && !w.closed){ try{ w.location.href = url; return; }catch(_){} }
@@ -3104,10 +3265,24 @@ async function openSlskdWhenReady(w){
       [{label:"Open slskd", primary:true, onClick:()=>{ window.open(url, "_blank"); }}, {label:"Close"}]);
     return;
   }
-  const msg = "slskd didn't start within a minute. Check the slskd window for errors, then press Open slskd again.";
-  appendPipelineLog("⚠ " + msg);
-  if(w && !w.closed){ try{ w.document.body.textContent = msg; }catch(_){} }
-  else toast(msg);
+  const why = _slskdLastFailure || "slskd didn't start within a minute.";
+  appendPipelineLog("⚠ " + why.split("\n")[0]);
+  if(w && !w.closed){
+    try{ w.document.body.style.whiteSpace = "pre-wrap"; w.document.body.style.padding = "24px";
+         w.document.body.textContent = why + "\n\nYou can close this tab."; }catch(_){}
+  }
+  showDialog("slskd didn't start",
+    `<pre style="white-space:pre-wrap;max-height:40vh;overflow:auto;font-size:11px;">${escapeHtml(why)}</pre>`, [
+    {label:"Open slskd settings", onClick:()=>{ fetch("/api/open-slskd-config").catch(()=>{}); }},
+    {label:"Try again", primary:true, onClick:()=>{
+      const tab = _slskdPlaceholderTab();          // inside the click: no popup blocker
+      fetch("/api/slskd/stop", {method:"POST"}).catch(()=>{}).then(()=>
+        fetch("/api/slskd/launch", {method:"POST"})).then(r=>r && r.json()).then(res=>{
+          if(res && res.ok) openSlskdWhenReady(tab).then(refreshSlskdPanel);
+          else { if(tab && !tab.closed) tab.close(); toast("slskd launch: " + ((res && res.detail) || "error")); }
+        }).catch(()=>{ if(tab && !tab.closed) tab.close(); });
+    }},
+    {label:"Close"}]);
 }
 
 const _SP_AUTH_CACHE_KEY = "spAuthTs";
@@ -3174,19 +3349,21 @@ function wireSlskdPanel(){
 
 /* ── Playlist picker modal ─────────────────────────────────────────────────── */
 let _ppStageId = null, _ppFlag = null;
-let _ppPlaylists = [], _ppSelected = new Set(), _ppPage = 0;
+let _ppPlaylists = [], _ppSelected = new Set(), _ppPage = 0, _ppQuery = "";
 let _ppTagNames = null; // cached set of config tag playlist names (always DL'd by pipe00)
+let _ppTagSuffix = " [RB]"; // tag list suffix: older "... [RB]" lists that are no tag list any more are hidden too
 const PP_PAGE = 50;
 
 function _ppFilterTagged(playlists){
-  if(!_ppTagNames || _ppTagNames.size === 0) return playlists;
-  return playlists.filter(p => !_ppTagNames.has(p.name));
+  const suf = _ppTagSuffix || "";
+  return playlists.filter(p => !(_ppTagNames && _ppTagNames.has(p.name)) && !(suf && String(p.name||"").endsWith(suf)));
 }
 
 function openPlaylistPicker(stageId, flag){
   _ppStageId = stageId; _ppFlag = flag;
   _ppSelected = new Set(STATE.pipelineArgs[stageId]?.[flag] || []);
-  _ppPage = 0; _ppPlaylists = [];
+  _ppPage = 0; _ppPlaylists = []; _ppQuery = "";
+  document.getElementById("pp-search").value = "";
   const modal = document.getElementById("pp-modal");
   modal.style.display = "flex";
   document.getElementById("pp-list").innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-dim);font-size:12px;">Loading playlists…</div>`;
@@ -3194,7 +3371,10 @@ function openPlaylistPicker(stageId, flag){
   // Fetch tag names (cached after first load) then fetch playlists
   const tagP = _ppTagNames !== null
     ? Promise.resolve()
-    : fetch("/api/spotify/tag-playlists").then(r=>r.json()).then(d=>{ _ppTagNames = new Set(d.names || []); }).catch(()=>{ _ppTagNames = new Set(); });
+    : fetch("/api/spotify/tag-playlists").then(r=>r.json()).then(d=>{
+        _ppTagNames = new Set(d.names || []);
+        if(typeof d.suffix === "string") _ppTagSuffix = d.suffix;
+      }).catch(()=>{ _ppTagNames = new Set(); });
   tagP.then(()=>
     fetch("/api/spotify/playlists").then(r=>{
       if(!r.ok) throw new Error(r.statusText);
@@ -3220,9 +3400,17 @@ function _ppSorted(list){
   if(mode === "mine") return arr.sort((a,b)=> (b.mine === true) - (a.mine === true) || byPos(a,b));
   return arr.sort(byPos);
 }
+// Playlists matching the search box (every word, any order), in the chosen sort order.
+function _ppVisible(){
+  const words = _ppQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = words.length
+    ? _ppPlaylists.filter(p=>{ const n = String(p.name||"").toLowerCase(); return words.every(w=> n.includes(w)); })
+    : _ppPlaylists;
+  return _ppSorted(list);
+}
 function _renderPpPage(){
   const mode = _ppSortKey();
-  const sorted = _ppSorted(_ppPlaylists);
+  const sorted = _ppVisible();
   const total = sorted.length;
   const pages = Math.ceil(total / PP_PAGE) || 1;
   if(_ppPage > pages - 1) _ppPage = pages - 1;
@@ -3230,8 +3418,16 @@ function _renderPpPage(){
   const slice = sorted.slice(start, start + PP_PAGE);
   const needsRefresh = (mode === "tracks" && sorted.length && sorted.every(p=> p.tracks == null))
                     || (mode === "mine" && sorted.length && sorted.every(p=> p.mine == null));
-  document.getElementById("pp-page-label").textContent = `Page ${_ppPage+1} of ${pages}  ·  ${total} playlists`
+  document.getElementById("pp-page-label").textContent = `Page ${_ppPage+1} of ${pages}  ·  `
+    + (_ppQuery ? `${total} of ${_ppPlaylists.length} playlists` : `${total} playlists`)
     + (needsRefresh ? "  ·  press ↻ to load track counts" : "");
+  if(!total && _ppQuery){
+    document.getElementById("pp-prev").disabled = true;
+    document.getElementById("pp-next").disabled = true;
+    document.getElementById("pp-list").innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-dim);font-size:12px;">No playlist matches “${escapeHtml(_ppQuery)}”.</div>`;
+    _renderPpCount();
+    return;
+  }
   document.getElementById("pp-prev").disabled = _ppPage === 0;
   document.getElementById("pp-next").disabled = _ppPage >= pages - 1;
   document.getElementById("pp-list").innerHTML = slice.map(pl=>{
@@ -3316,7 +3512,11 @@ function wirePpModal(){
     _ppPage = 0; _renderPpPage();
   });
   document.getElementById("pp-prev").addEventListener("click", ()=>{ if(_ppPage>0){ _ppPage--; _renderPpPage(); } });
-  document.getElementById("pp-next").addEventListener("click", ()=>{ const pages=Math.ceil(_ppPlaylists.length/PP_PAGE)||1; if(_ppPage<pages-1){ _ppPage++; _renderPpPage(); } });
+  document.getElementById("pp-next").addEventListener("click", ()=>{ const pages=Math.ceil(_ppVisible().length/PP_PAGE)||1; if(_ppPage<pages-1){ _ppPage++; _renderPpPage(); } });
+  document.getElementById("pp-search").addEventListener("input", e=>{
+    _ppQuery = e.target.value.trim();           // selections are kept while filtering
+    _ppPage = 0; _renderPpPage();
+  });
   document.getElementById("pp-refresh").addEventListener("click", ()=>{
     document.getElementById("pp-list").innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-dim);font-size:12px;">Refreshing from Spotify…</div>`;
     fetch("/api/spotify/playlists/refresh", {method:"POST"}).then(r=>{
@@ -3347,6 +3547,8 @@ function wirePipelineDelegation(){
     if(runBtn){ runStage(runBtn.dataset.run, false); return; }
     const ppBtn = e.target.closest(".pipe-arg-playlist-picker");
     if(ppBtn){ openPlaylistPicker(ppBtn.dataset.stage, ppBtn.dataset.flag); return; }
+    const checkBtn = e.target.closest("[data-manual-check]");
+    if(checkBtn){ rbImportCheck(checkBtn.dataset.manualCheck); return; }
     const toggle = e.target.closest("[data-pipe-toggle]");
     if(toggle){
       const [stageId, flag] = toggle.dataset.pipeToggle.split("|");
@@ -3378,16 +3580,41 @@ function wirePipelineDelegation(){
     if(manualDone){
       const stageId = manualDone.dataset.manualDone;
       PIPELINE.manualDone[stageId] = manualDone.checked;
-      if(manualDone.checked && PIPELINE.awaitingManual){
-        PIPELINE.awaitingManual = false;
-        const next = PIPELINE.pendingNext;
-        appendPipelineLog(`▶ resuming — ${PIPELINE_STAGES[next].script}`);
-        runStage(PIPELINE_STAGES[next].id, true);
-      }
+      if(manualDone.checked) _resumeAfterManual();
       refreshStageCard(stageId); updateMonitorUI();
       return;
     }
   });
+}
+/* A run-all paused at a manual step goes on with the stage after it. pendingNext is an
+   index into _activePipelineStages() (hidden stages shift the indices), not PIPELINE_STAGES. */
+function _resumeAfterManual(){
+  if(!PIPELINE.awaitingManual) return;
+  PIPELINE.awaitingManual = false;
+  const next = _activePipelineStages()[PIPELINE.pendingNext];
+  PIPELINE.pendingNext = null;
+  if(next && !next.manual){
+    appendPipelineLog(`▶ resuming — ${next.label}`);
+    runStage(next.id, true);
+  } else {
+    _finishRun(true);
+  }
+}
+/* End of a single stage or of a run-all: combine the run's logs, reload the history. */
+function _finishRun(partOfAll){
+  if(partOfAll && PIPELINE.fullRunLogFiles.length >= 2){
+    fetch("/api/pipeline/combine-logs", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({log_files: PIPELINE.fullRunLogFiles})
+    }).then(()=> loadRunHistory()).catch(()=> loadRunHistory());
+  } else {
+    loadRunHistory();
+  }
+}
+function _markManualDone(stageId){
+  PIPELINE.manualDone[stageId] = true;
+  _resumeAfterManual();
+  refreshStageCard(stageId); updateMonitorUI();
 }
 function appendPipelineLog(text){
   PIPELINE.log.push(text);
@@ -3402,16 +3629,80 @@ function appendPipelineLog(text){
     el.scrollTop = el.scrollHeight;
   });
 }
+function replaceLastPipelineLog(text){
+  if(PIPELINE.log.length) PIPELINE.log[PIPELINE.log.length-1] = text;
+  ["pipeline-console","log-console"].forEach(id=>{
+    const el = document.getElementById(id);
+    const last = el && el.lastElementChild;
+    if(!last){ return; }
+    const time = new Date().toLocaleTimeString([],{hour12:false});
+    last.innerHTML = `<span class="lt">[${time}]</span> ${escapeHtml(text)}`;
+  });
+}
+// The options a run uses, by their labels ("Search all again"), for the log line.
+function _argLabels(stageId){
+  const stage = findStage(stageId); if(!stage || !stage.args) return [];
+  const vals = STATE.pipelineArgs[stageId] || {};
+  return stage.args.filter(_argShown).filter(a=>{
+    const v = vals[a.flag];
+    if(a.kind==="toggle") return !!v !== !!a.default;
+    if(a.kind==="select") return !!v;
+    if(a.kind==="number") return v!=null && v!=="" && String(v)!==String(a.default ?? "");
+    if(a.kind==="toggle_number") return v && v.on;
+    if(a.kind==="playlist-picker") return v && v.length;
+    return false;
+  }).map(a=>{
+    const v = vals[a.flag];
+    if(a.kind==="toggle") return v ? a.label : a.label + " off";
+    if(a.kind==="number") return `${a.label} ${v}`;
+    if(a.kind==="playlist-picker") return `${v.length} extra playlist${v.length===1?"":"s"}`;
+    return a.label;
+  });
+}
 let _pipelineES = null; // active EventSource, closed on each new run
 
 function _onStageComplete(stageId, exitCode, partOfAll){
   const stage = findStage(stageId);
   const ok = exitCode === 0;
+  if(stageId === "p01") loadRescoreStatus();
+  if(stageId === "p03" && PIPELINE.p03Phase === "preview"){
+    // Only the preview ran: nothing is written until the user confirms its summary.
+    PIPELINE.p03Phase = null;
+    PIPELINE.progress = 100; PIPELINE.running = false; PIPELINE.current = null;
+    PIPELINE.stageLastRun[stageId] = Date.now();
+    PIPELINE.stageStatus[stageId] = ok ? "idle" : "error";
+    appendPipelineLog(ok ? "✓ tag preview ready — nothing written yet" : `✗ ${stage.label} preview stopped with an error (exit ${exitCode})`);
+    setRunButtonsDisabled(false); refreshStageCard(stageId); updatePipelineUI(); updateMonitorUI();
+    if(ok) showTagPreview(partOfAll);
+    else _finishRun(partOfAll);
+    return;
+  }
+  if(stageId === "p03" && PIPELINE.p03Phase === "apply" && exitCode === 2){
+    // The apply was refused before anything was written. Rekordbox opened meanwhile:
+    // ask to close it again; preview outdated / restored from backup: preview again.
+    PIPELINE.p03Phase = null;
+    let code = null;
+    for(const l of (PIPELINE.p03Lines || []).slice().reverse()){ const m = /RB_REFUSED=(\w+)/.exec(l); if(m){ code = m[1]; break; } }
+    PIPELINE.running = false; PIPELINE.current = null; PIPELINE.progress = 100;
+    PIPELINE.stageStatus[stageId] = "idle";
+    setRunButtonsDisabled(false); refreshStageCard(stageId); updatePipelineUI(); updateMonitorUI();
+    if(code === "rb_running" || code === "wal_present" || code === "plan_changed" || code === "resync_hold"){
+      appendPipelineLog(code === "rb_running" || code === "wal_present"
+        ? "⏸ Rekordbox was opened before STACKS could write — nothing changed. Close it to preview again."
+        : "↻ things changed since the preview — nothing written; making a new preview");
+      runStage("p03", partOfAll, {phase:"preview"});   // waits for Rekordbox to close first
+      return;
+    }
+    appendPipelineLog(`✗ Tag & Sync stopped (${code || "exit 2"}) — nothing was written`);
+    _finishRun(partOfAll);
+    return;
+  }
+  if(stageId === "p03") PIPELINE.p03Phase = null;
   PIPELINE.progress = 100;
   PIPELINE.stageStatus[stageId] = ok ? "done" : "error";
   PIPELINE.stageLastRun[stageId] = Date.now();
   STATE.lastRunTimestamp = Date.now();
-  appendPipelineLog(ok ? `✓ ${stage.script || stageId} complete` : `✗ ${stage.script || stageId} exited ${exitCode}`);
+  appendPipelineLog(ok ? `✓ ${stage.label} complete` : `✗ ${stage.label} stopped with an error (exit ${exitCode})`);
   updateHeaderPills();
   PIPELINE.running = false;
   const _activeStages = _activePipelineStages();
@@ -3420,8 +3711,9 @@ function _onStageComplete(stageId, exitCode, partOfAll){
     const next = _activeStages[idx + 1];
     if(next.manual){
       PIPELINE.awaitingManual = true; PIPELINE.pendingNext = idx + 2;
+      PIPELINE.manualDone[next.id] = false;      // done again for this run
       PIPELINE.current = null;
-      appendPipelineLog(`⏸ paused — complete "${next.label}" manually, then check it off to continue`);
+      appendPipelineLog(`⏸ paused — complete "${next.label}" manually, then press Done to continue`);
       setRunButtonsDisabled(false);
       refreshStageCard(next.id); updatePipelineUI(); updateMonitorUI();
     } else {
@@ -3430,14 +3722,7 @@ function _onStageComplete(stageId, exitCode, partOfAll){
   } else {
     PIPELINE.current = null; setRunButtonsDisabled(false);
     refreshStageCard(stageId); updatePipelineUI(); updateMonitorUI();
-    if(partOfAll && PIPELINE.fullRunLogFiles.length >= 2){
-      fetch("/api/pipeline/combine-logs", {
-        method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({log_files: PIPELINE.fullRunLogFiles})
-      }).then(()=> loadRunHistory()).catch(()=> loadRunHistory());
-    } else {
-      loadRunHistory();
-    }
+    _finishRun(partOfAll);
   }
 }
 
@@ -3448,10 +3733,24 @@ function _openStageStream(stageId, partOfAll){
   _pipelineES = new EventSource("/api/pipeline/events?start=" + (PIPELINE.streamSeen || 0));
   _pipelineES.onmessage = ev => {
     const d = JSON.parse(ev.data);
-    if(d.line !== undefined){
+    if(d.progress !== undefined){
+      // the stage's own progress (STACKS_PROGRESS lines): replaces the estimate below
+      PIPELINE.realProgress = true;
+      PIPELINE.progress = Math.max(0, Math.min(100, Number(d.progress) || 0));
+      PIPELINE.phase = d.phase || "";
+      refreshStageCard(stageId); updateMonitorUI();
+    }
+    if(d.line !== undefined && d.replace){
+      replaceLastPipelineLog(d.line);                  // a progress bar redrew its line
+    } else if(d.line !== undefined){
       PIPELINE.streamSeen = (PIPELINE.streamSeen || 0) + 1;
       appendPipelineLog(d.line);
-      PIPELINE.progress = Math.min(PIPELINE.progress + 0.5, 99);
+      if(stageId === "p03" && PIPELINE.p03Phase){      // preview: hash; apply: RB_REFUSED=<code>
+        (PIPELINE.p03Lines = PIPELINE.p03Lines || []).push(String(d.line));
+        if(PIPELINE.p03Lines.length > 400) PIPELINE.p03Lines.shift();
+      }
+      // No progress from the stage yet: creep, but never pretend to be almost done
+      if(!PIPELINE.realProgress) PIPELINE.progress = Math.min(PIPELINE.progress + 0.3, 90);
       refreshStageCard(stageId); updateMonitorUI();
     }
     if(d.done){
@@ -3490,7 +3789,9 @@ async function _resumeStageStream(stageId, partOfAll, attempt){
   setRunButtonsDisabled(false); refreshStageCard(stageId); updatePipelineUI(); updateMonitorUI();
 }
 
-async function runStage(stageId, partOfAll){
+/* opts.phase / opts.hash: Tag & Sync's two steps (see showTagPreview). */
+async function runStage(stageId, partOfAll, opts){
+  opts = opts || {};
   const stage = findStage(stageId);
   if(!stage || stage.manual || PIPELINE.running) return;
   // Pre-flight: p00 needs slskd and Spotify auth
@@ -3500,13 +3801,34 @@ async function runStage(stageId, partOfAll){
     const spOk = await _spotifyPreFlight();
     if(!spOk) return;
   }
+  let extra = null;
+  if(stageId === "p03"){
+    // Preview first (writes nothing), apply only the previewed hash. Rekordbox must be
+    // closed for both: the preview then matches what the apply finds.
+    const phase = opts.phase === "apply" ? "apply" : "preview";
+    if(phase === "apply" && !opts.hash){ appendPipelineLog("✗ Tag & Sync: no preview to apply"); return; }
+    const closed = await waitForRekordboxClosed(phase === "preview"
+      ? "Tag & Sync first previews the tag changes (nothing is written yet), then writes them to Rekordbox."
+      : "STACKS is about to write the previewed tag changes to Rekordbox.");
+    if(!closed){
+      appendPipelineLog("⏹ Tag & Sync stopped before writing anything (Rekordbox wasn't ready)");
+      if(partOfAll) _finishRun(true);
+      return;
+    }
+    if(PIPELINE.running) return;                 // something else started while we waited
+    PIPELINE.p03Phase = phase;
+    PIPELINE.p03Lines = [];
+    extra = phase === "preview" ? ["--preview"] : ["--apply", String(opts.hash)];
+  }
   PIPELINE.running = true; PIPELINE.current = stageId; PIPELINE.progress = 0;
+  PIPELINE.realProgress = false; PIPELINE.phase = "";
   PIPELINE.stageStatus[stageId] = "running";
   setRunButtonsDisabled(true);
   refreshStageCard(stageId); updateMonitorUI();
-  const argStr   = buildArgString(stageId);
-  const argsList = buildArgList(stageId);
-  appendPipelineLog(`▶ ${stage.script || stageId}${argStr ? " " + argStr : ""}`);
+  const argsList = [...buildArgList(stageId), ...(extra || [])];
+  const shown = [..._argLabels(stageId),
+                 ...(stageId === "p03" ? [PIPELINE.p03Phase === "apply" ? "write" : "preview"] : [])];
+  appendPipelineLog(`▶ ${stage.label}${shown.length ? " — " + shown.join(", ") : ""}`);
 
   fetch("/api/pipeline/run", {
     method: "POST",
@@ -3518,6 +3840,7 @@ async function runStage(stageId, partOfAll){
     _openStageStream(stageId, partOfAll);
   }).catch(err => {
     PIPELINE.running = false; PIPELINE.current = null;
+    if(stageId === "p03") PIPELINE.p03Phase = null;
     PIPELINE.stageStatus[stageId] = "error";
     appendPipelineLog(`✗ failed to start: ${err.message}`);
     setRunButtonsDisabled(false); refreshStageCard(stageId); updatePipelineUI(); updateMonitorUI();
@@ -3636,10 +3959,13 @@ async function loadStageLastRuns(){
   try{
     const data = await fetch("/api/pipeline/runs?limit=200").then(r=>r.json());
     const seen = new Set();
+    // runs.jsonl has the server's stage names; the cards use their own ids
+    const cardId = {download:"p00", embed:"p01", cluster:"p02", tag:"p03", sp2slsk:"sp2slsk"};
     for(const r of (data.runs||[]).slice().reverse()){
-      if(r.ok && r.ts && r.stage && !seen.has(r.stage)){
-        seen.add(r.stage);
-        PIPELINE.stageLastRun[r.stage] = new Date(r.ts).getTime();
+      const id = cardId[r.stage];
+      if(id && r.ok && r.ts && !seen.has(id)){
+        seen.add(id);
+        PIPELINE.stageLastRun[id] = new Date(r.ts).getTime();
       }
     }
     buildStageGrid();
@@ -4162,8 +4488,916 @@ function setupTheme(){
 }
 
 /* =====================================================================
+   REKORDBOX: close-Rekordbox prompt, tag setup (plan/apply), backups,
+   Tag & Sync preview, import check, tag list editor.
+   All Rekordbox calls go through app.py -> rb_tool.py; a refusal comes back
+   as 409 {error, message, detail}. Nothing here may break the page when
+   Rekordbox is off or an endpoint fails: every call shows its error instead.
+   ===================================================================== */
+/* readApi + the refusal code (body.error, e.g. "rb_running", "plan_changed"). */
+async function rbFetch(url, opts){
+  let res;
+  try{ res = await fetch(url, opts); }
+  catch(_){ const e = new Error(NO_BACKEND_MSG); e.status = 0; throw e; }
+  let body = null;
+  try{ body = await res.clone().json(); }catch(_){ /* not JSON */ }
+  try{ return await readApi(res); }
+  catch(err){
+    err.code = (body && typeof body.error === "string") ? body.error : null;
+    err.body = body;
+    throw err;
+  }
+}
+function rbPost(url, data){
+  return rbFetch(url, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(data || {})});
+}
+function rbErrHtml(err){
+  return `<div class="rb-note warn">${escapeHtml((err && err.message) || NO_BACKEND_MSG)}</div>`;
+}
+const _num = v => Number(v) || 0;
+const _plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
+function fmtWhen(iso){
+  const d = new Date(iso);
+  if(!iso || isNaN(d)) return String(iso || "?");
+  return d.toLocaleString([], {year:"numeric", month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"});
+}
+function _baseName(p){ return String(p || "").split(/[\\/]/).pop(); }
+
+const RB_WARN_TEXT = {
+  rb7_untested: "Rekordbox 7 hasn't been tested with STACKS yet. A backup is taken before every write.",
+  rb_version_unknown: "STACKS couldn't read the Rekordbox version.",
+  agent_running: "rekordboxAgent is running in the background. That's fine: only Rekordbox itself must be closed.",
+};
+const RB_CLOUD_TEXT = "You're signed in to Rekordbox Cloud. Pause Cloud Library Sync in Rekordbox before STACKS writes or restores, so the cloud copy doesn't undo it.";
+function rbStatusHtml(st){
+  if(!st) return "";
+  if(st.exists === false) return `<span style="color:var(--accent-warn);">${escapeHtml(st.message || "Rekordbox's library (master.db) wasn't found. Check the path above.")}</span>`;
+  const bits = [st.rb_version ? "Rekordbox " + escapeHtml(st.rb_version) : "Rekordbox (version unknown)"];
+  bits.push(st.running === true ? `<span style="color:var(--accent-warn);">open</span>`
+          : st.running === false ? "closed" : "can't tell whether it's open");
+  if(st.wal_present) bits.push(`<span style="color:var(--accent-warn);">didn't close cleanly</span>`);
+  if(st.writing) bits.push("STACKS is writing to it…");
+  const notes = [];
+  if(st.message && !st.writable && st.running !== true) notes.push(escapeHtml(st.message));
+  (st.warnings || []).forEach(w=>{ const t = RB_WARN_TEXT[String(w).split(":")[0]]; if(t) notes.push(escapeHtml(t)); });
+  if(st.cloud_signed_in) notes.push(escapeHtml(RB_CLOUD_TEXT));
+  return bits.join(" · ") + notes.map(n=>`<br><span class="faint">${n}</span>`).join("");
+}
+
+/* Close-Rekordbox prompt. Resolves true once Rekordbox is closed (polls every 2 s),
+   false on Cancel or when it can't be written at all. opts.restore: a restore only
+   needs Rekordbox closed (no version check; a missing library may be put back). */
+function _rbReady(st, opts){
+  return !!st && st.running === false && !st.wal_present && !st.writing;
+}
+async function waitForRekordboxClosed(purpose, opts){
+  opts = opts || {};
+  const check = async ()=>{ try{ return {st: await rbFetch("/api/rekordbox/status")}; }catch(err){ return {err}; } };
+  const blocked = st => !opts.restore && st && (st.exists === false || st.reason === "missing_db" || st.reason === "version_unsupported");
+  let r = await check();
+  if(r.st && blocked(r.st)){
+    showDialog("Rekordbox can't be written", `<p style="margin:0;">${escapeHtml(r.st.message || "Rekordbox's library wasn't found. Check Settings › Rekordbox.")}</p>`);
+    return false;
+  }
+  if(r.st && _rbReady(r.st, opts)) return true;
+  return new Promise(resolve=>{
+    let done = false, timer = null;
+    const dlg = showDialog("Close Rekordbox to continue",
+      `<p style="margin:0;">${escapeHtml(purpose || "STACKS is about to write to Rekordbox.")}</p>
+       <div class="rbw-msg"></div>
+       <p class="faint" style="margin:8px 0 0;">STACKS checks every 2 seconds and continues by itself once Rekordbox is closed.</p>`,
+      [{label:"Cancel", onClick: ()=>{ finish(false); }}]);
+    const msgEl = dlg.body.querySelector(".rbw-msg");
+    const finish = ok=>{ if(done) return; done = true; clearTimeout(timer); dlg.close(); resolve(ok); };
+    const show = res=>{
+      const st = res.st;
+      let m;
+      if(!st) m = `STACKS can't check Rekordbox right now: ${escapeHtml(res.err ? res.err.message : "no answer")}`;
+      else if(st.writing) m = "STACKS is still writing to Rekordbox. Wait a moment…";
+      else if(st.running === true) m = "<b>Rekordbox is open.</b> Close it (File › Exit) to continue.";
+      else if(st.wal_present) m = "Rekordbox didn't close cleanly (master.db-wal is still there). Open Rekordbox, wait until it has loaded, then close it again.";
+      else if(st.running == null) m = "STACKS can't tell whether Rekordbox is running, so it won't write yet. " + escapeHtml(st.message || "");
+      else m = "Checking…";
+      const extra = st && (st.warnings || []).includes("agent_running") ? `<br><span class="faint">${escapeHtml(RB_WARN_TEXT.agent_running)}</span>` : "";
+      const cloud = st && st.cloud_signed_in && opts.restore ? `<div class="rb-note warn">${escapeHtml(RB_CLOUD_TEXT)}</div>` : "";
+      msgEl.innerHTML = `<div class="rb-note${st && (st.running === true || st.wal_present) ? " warn" : ""}">${m}${extra}</div>${cloud}`;
+    };
+    const tick = async ()=>{
+      if(done) return;
+      const res = await check();
+      if(done) return;
+      if(res.st && blocked(res.st)){ show(res); timer = setTimeout(tick, 2000); return; }
+      if(res.st && _rbReady(res.st, opts)){ finish(true); return; }
+      show(res);
+      timer = setTimeout(tick, 2000);
+    };
+    show(r);
+    timer = setTimeout(tick, 2000);
+  });
+}
+
+/* ── Tag setup in Rekordbox: /api/rekordbox/plan -> summary -> /api/rekordbox/apply ── */
+function rbPlanSummaryHtml(plan){
+  const s = (plan && plan.summary) || {};
+  const tagName = {}; (plan.tags || []).forEach(t=>{ tagName[t.tag_id] = t.name; });
+  const groupName = {}; (plan.groups || []).forEach(g=>{ groupName[g.group_id] = g.rb_name; });
+  const q = x => `“${escapeHtml(x || "?")}”`;
+  const warnText = {
+    group_create_experimental: ()=> "STACKS has to create a new tag group in Rekordbox. This is still experimental: open Rekordbox afterwards and check that the group looks right.",
+    group_full: id=> `${q(tagName[id] || id)} doesn't fit: its group already has 50 tags. It is skipped.`,
+    no_group: id=> `${q(tagName[id] || id)} has no Rekordbox tag group to go into. It is skipped.`,
+    no_group_slot: id=> `No Rekordbox tag group is free for ${q(groupName[id] || id)}. Its tags are skipped.`,
+    renamed_in_rb: id=> `${q(tagName[id] || id)} was renamed in Rekordbox. STACKS puts the name from your tag list back.`,
+    tag_link_lost: id=> `The Rekordbox tag for ${q(tagName[id] || id)} is gone. STACKS finds it by name or makes it again.`,
+    group_link_lost: id=> `The Rekordbox group for ${q(groupName[id] || id)} is gone. STACKS finds it by name.`,
+    takeover_smart_ref: name=> `One of your own smart playlists uses ${q(name)}, which STACKS has to take over. Check that playlist afterwards.`,
+  };
+  let h = "";
+  if(!_num(s.changes)){
+    h += `<p style="margin:0;">Nothing changes in Rekordbox: ${_plural(_num(s.tags_adopted), "tag")} of your list ${_num(s.tags_adopted) === 1 ? "is" : "are"} already there.</p>`;
+  } else {
+    const rows = [
+      [s.tags_adopted, "tags already in Rekordbox (kept as they are)"],
+      [s.tags_cloned, "new tags"],
+      [s.tags_renamed, "tags renamed"],
+      [s.tags_reused, "empty tags of yours reused"],
+      [s.groups_created, "new tag groups"],
+      [s.groups_renamed, "tag groups renamed"],
+      [s.groups_overwritten, "tag groups taken over"],
+      [s.smart_created, "STACKS playlists created"],
+      [s.smart_renamed, "STACKS playlists renamed"],
+      [s.smart_updated, "STACKS playlist rules updated"],
+      [s.tags_skipped, "tags skipped (no room)"],
+    ].filter(r=> _num(r[0]) > 0);
+    h += `<table class="rb-kv">${rows.map(r=>`<tr><td class="n">${_num(r[0])}</td><td>${r[1]}</td></tr>`).join("")}</table>`;
+  }
+  if(_num(s.assignments_lost) > 0){
+    const aff = s.user_tags_affected || [];
+    h += `<div class="rb-note warn"><b>${_plural(_num(s.assignments_lost), "tag assignment")} on your own tags will be removed</b>, because STACKS needs their place`
+      + (aff.length ? `: ${aff.map(a=>`${escapeHtml(a.name)} (${_plural(_num(a.count), "track")})`).join(", ")}` : "") + `.</div>`;
+  }
+  (plan.groups || []).filter(g=> g.action === "overwrite").forEach(g=>{
+    const kept = g.kept_user_tags || [];
+    h += `<div class="rb-note warn">Your Rekordbox tag group ${q(g.overwrite_of || g.old_name)} becomes ${q(g.rb_name)}.`
+      + (kept.length ? ` These tags of yours stay in it, with their tracks: ${kept.map(k=>`${escapeHtml(k.name)} (${_num(k.count)})`).join(", ")}.` : "") + `</div>`;
+  });
+  const renames = [
+    ...(plan.groups || []).filter(g=> g.action === "rename").map(g=> [g.old_name, g.rb_name, "group"]),
+    ...(plan.tags || []).filter(t=> t.action === "rename" && !t.takeover).map(t=> [t.old_name, t.new_name, ""]),
+    ...(plan.tags || []).filter(t=> t.action === "reuse_empty").map(t=> [t.old_name, t.new_name, "empty tag reused"]),
+  ];
+  if(renames.length){
+    h += `<div style="margin-top:8px;">Renamed in Rekordbox (same tag, same tracks):</div><div class="rb-scroll">`
+      + renames.map(([a, b, note])=> `${escapeHtml(a || "?")} → ${escapeHtml(b || "?")}${note ? ` <span class="faint">(${note})</span>` : ""}`).join("<br>") + `</div>`;
+  }
+  if(_num(s.smart_unused)){
+    h += `<p class="faint" style="margin:6px 0 0;">${_plural(_num(s.smart_unused), "STACKS playlist")} ${_num(s.smart_unused) === 1 ? "isn't" : "aren't"} needed any more. STACKS never deletes playlists: remove ${_num(s.smart_unused) === 1 ? "it" : "them"} in Rekordbox if you like.</p>`;
+  }
+  const warns = (plan.warnings || []).map(code=>{
+    const [k, ...rest] = String(code).split(":");
+    const f = warnText[k];
+    return f ? f(rest.join(":")) : `<span class="faint">${escapeHtml(code)}</span>`;
+  });
+  if(warns.length) h += `<ul class="rb-list" style="margin-top:8px;">${warns.map(w=>`<li>${w}</li>`).join("")}</ul>`;
+  return h;
+}
+function rbApplyResultHtml(r){
+  if(r.written === false){
+    return `<p style="margin:0;">Done. Rekordbox already matched your tag list; STACKS now knows which Rekordbox tag is which.</p>`;
+  }
+  const res = r.result || {};
+  const rows = [
+    [r.new_tags != null ? r.new_tags : r.mytags_added, "new tags"],
+    // rb_tags.apply_rb_changes reports these as counts (ints), not lists
+    [Array.isArray(res.renamed) ? res.renamed.length : res.renamed, "tags renamed"],
+    [Array.isArray(res.cloned) ? res.cloned.length : res.cloned, "tags added to Rekordbox"],
+    [r.assignments_removed, "tag assignments removed"],
+    [Array.isArray(res.smart_created) ? res.smart_created.length : res.smart_created, "STACKS playlists created"],
+    [Array.isArray(res.smart_renamed) ? res.smart_renamed.length : res.smart_renamed, "STACKS playlists renamed"],
+    [r.ledger_renamed, "sync ledger entries renamed"],
+  ].filter(x=> _num(x[0]) > 0);
+  let h = `<p style="margin:0;">Done. Rekordbox has your tag list now. Open Rekordbox to check it.</p>`;
+  if(rows.length) h += `<table class="rb-kv">${rows.map(x=>`<tr><td class="n">${_num(x[0])}</td><td>${x[1]}</td></tr>`).join("")}</table>`;
+  if(r.snapshot_id) h += `<p style="margin:6px 0 0;">Backup made before the change: <span class="mono">${escapeHtml(r.snapshot_id)}</span> (Settings › Rekordbox backups).</p>`;
+  (r.warnings || []).forEach(w=>{ h += `<p class="faint" style="margin:4px 0 0;">${escapeHtml(RB_WARN_TEXT[String(w).split(":")[0]] || w)}</p>`; });
+  return h;
+}
+function openRbTagSetup(opts){
+  opts = opts || {};
+  const dlg = showDialog("Set up tags in Rekordbox", "", [{label:"Close"}]);
+  dlg.el.querySelector(".setup-card").style.maxWidth = "580px";
+  const load = async note=>{
+    dlg.body.innerHTML = `<p style="margin:0;">Making a preview (read-only; Rekordbox may stay open for this)…</p>`;
+    dlg.setButtons([{label:"Close"}]);
+    let plan;
+    try{ plan = await rbPost("/api/rekordbox/plan", {}); }
+    catch(err){
+      if(!dlg.el.isConnected) return;
+      dlg.body.innerHTML = `<p style="margin:0;">STACKS couldn't make the preview.</p>${rbErrHtml(err)}`;
+      dlg.setButtons([{label:"Close"}, {label:"Try again", primary:true, onClick: ()=>{ load(); return false; }}]);
+      return;
+    }
+    if(!dlg.el.isConnected) return;
+    const changes = _num(plan.summary && plan.summary.changes);
+    dlg.body.innerHTML = (note ? `<div class="rb-note">${escapeHtml(note)}</div>` : "")
+      + rbPlanSummaryHtml(plan)
+      + (changes
+          ? `<p style="margin:10px 0 0;">STACKS backs up Rekordbox first (Settings › Rekordbox backups). Rekordbox must be closed while it writes.</p>`
+          : `<p style="margin:10px 0 0;">Confirm so STACKS remembers which Rekordbox tag is which. Nothing is written to Rekordbox.</p>`);
+    dlg.setButtons([{label:"Cancel"},
+      {label: changes ? "Apply in Rekordbox" : "Confirm", primary:true, onClick: ()=>{ apply(plan); return false; }}]);
+  };
+  let applying = false;     // a second click while waiting for Rekordbox to close must not start a second write
+  const apply = async plan=>{
+    if(applying) return;
+    applying = true;
+    dlg.setBusy(true);
+    try{ await applyOnce(plan); } finally { applying = false; dlg.setBusy(false); }
+  };
+  const applyOnce = async plan=>{
+    const changes = _num(plan.summary && plan.summary.changes);
+    if(changes && !(await waitForRekordboxClosed("STACKS is about to write your tag list into Rekordbox."))) return;
+    dlg.setBusy(true);
+    dlg.body.innerHTML = `<p style="margin:0;">${changes ? "Backing up and writing to Rekordbox… this can take a minute. Keep Rekordbox closed." : "Saving…"}</p>`;
+    try{
+      const r = await rbPost("/api/rekordbox/apply", {hash: plan.hash});
+      dlg.body.innerHTML = rbApplyResultHtml(r);
+      dlg.setButtons([{label:"Close", primary:true}]);
+      rbRefreshSettings();
+      if(opts.onDone) opts.onDone(r);
+    } catch(err){
+      if(err.code === "plan_changed" || err.code === "plan_stale"){ load(err.message); return; }
+      if(err.code === "rb_running" || err.code === "wal_present"){
+        // Rekordbox was opened while STACKS prepared the write: nothing was written. Ask again.
+        dlg.body.innerHTML = `<p style="margin:0;">Rekordbox was opened before STACKS could write, so nothing was changed.</p>`;
+        dlg.setButtons([{label:"Cancel"}, {label:"Close Rekordbox and try again", primary:true, onClick: ()=>{ apply(plan); return false; }}]);
+        return;
+      }
+      dlg.body.innerHTML = `<p style="margin:0;">STACKS stopped:</p>${rbErrHtml(err)}`;
+      dlg.setButtons([{label:"Close"}, {label:"Make a new preview", onClick: ()=>{ load(); return false; }}]);
+      rbRefreshSettings();
+    }
+  };
+  load();
+  return dlg;
+}
+
+/* First time Rekordbox tags are switched on (after Settings / the wizard saved it):
+   the pinned baseline backup, then the tag setup preview. */
+function rbAfterEnable(){
+  showDialog("Rekordbox tags are on",
+    `<p style="margin:0;">First STACKS backs up your Rekordbox library as it is now. That backup is kept for good, so you can always go back to it (Settings › Rekordbox backups).</p>
+     <p style="margin:10px 0 0;">Then it shows what changes in your My Tags before anything is written.</p>`,
+    [{label:"Later", onClick: ()=>{ toast("STACKS makes this backup before it first writes to Rekordbox"); }},
+     {label:"Back up now", primary:true, onClick: async dlg=>{
+        if(!(await waitForRekordboxClosed("STACKS backs up your Rekordbox library before it changes anything."))) return false;
+        dlg.setBusy(true);
+        dlg.body.innerHTML = `<p style="margin:0;">Backing up Rekordbox… keep it closed.</p>`;
+        try{
+          const m = await rbPost("/api/rekordbox/snapshot", {reason:"baseline", pin:true});
+          dlg.close();
+          toast("Rekordbox backed up" + (m && m.id ? ": " + m.id : ""));
+          rbRefreshSettings();
+          openRbTagSetup();
+        } catch(err){
+          dlg.body.innerHTML = `<p style="margin:0;">The backup didn't work, so STACKS changes nothing yet.</p>${rbErrHtml(err)}`;
+          dlg.setButtons([{label:"Close"}]);
+        }
+        return false;
+     }}]);
+}
+
+/* The "Enable Rekordbox tags" dialog, opened when the Rekordbox checkbox is ticked in the
+   wizard ("sw") or Settings ("sp"). Cancel unticks it; Enable keeps it ticked and copies the
+   two sub-options into the form. Nothing is saved until the form is. */
+function openRbEnableDialog(prefix, onChange){
+  const box = document.getElementById(prefix + "-rb-enabled");
+  const spBox = document.getElementById(prefix + "-sp-taglists");
+  const smartBox = document.getElementById(prefix + "-rb-smart");
+  const dlg = showDialog("Enable Rekordbox tags", `
+    <p style="margin:0;">STACKS will write My Tags into your Rekordbox library. Before you switch this on:</p>
+    <ol class="rb-list">
+      <li><b>Rekordbox 6 or newer</b> is needed. STACKS was developed on 6.8; Rekordbox 7 hasn't been tested yet.</li>
+      <li><b>Rekordbox must be closed</b> while STACKS writes. STACKS asks you to close it when needed, and waits.</li>
+      <li><b>New tracks must be imported and analysed in Rekordbox first.</b> Tracks Rekordbox doesn't have yet are skipped and tagged on a later run.</li>
+      <li><b>What changes in your tags:</b><div class="rbe-preview" style="margin-top:4px;">Checking your Rekordbox library (read-only)…</div></li>
+      <li><b>A backup is taken first</b> and kept for good. Settings › Rekordbox backups can restore it, or any later backup, at any time.</li>
+      <li>Also make Rekordbox's own backup: <i>File › Library › Backup Library</i>.</li>
+    </ol>
+    <div class="setup-checkbox-row"><input type="checkbox" class="rbe-smart" id="rbe-smart"><label for="rbe-smart">STACKS Tag Playlists in Rekordbox</label></div>
+    <div class="rb-sub-hint">Smart playlists in a “STACKS Tag Playlists” folder: one per tag, plus Not Tagged, Recently Added and Rating lists. Your own playlists are never changed.</div>
+    <div class="setup-checkbox-row"><input type="checkbox" class="rbe-sp" id="rbe-sp"><label for="rbe-sp">Spotify tag lists</label></div>
+    <div class="rb-sub-hint">One Spotify playlist per tag (“Flag - Favorite [RB]”): add a track to the list and it gets the tag in Rekordbox.</div>`,
+    [{label:"Cancel", onClick: ()=>{ box.checked = false; if(onChange) onChange(); }},
+     {label:"Edit tag list…", onClick: ()=>{ openTagEditor({quiet:true, onSaved: ()=> loadPreview()}); return false; }},
+     {label:"Enable", primary:true, onClick: ()=>{
+        box.checked = true;
+        spBox.checked = dlg.body.querySelector(".rbe-sp").checked;
+        smartBox.checked = dlg.body.querySelector(".rbe-smart").checked;
+        if(onChange) onChange();
+     }}]);
+  dlg.el.querySelector(".setup-card").style.maxWidth = "580px";
+  dlg.body.querySelector(".rbe-sp").checked = spBox.checked;
+  dlg.body.querySelector(".rbe-smart").checked = smartBox.checked;
+  const out = dlg.body.querySelector(".rbe-preview");
+  async function loadPreview(){
+    out.textContent = "Checking your Rekordbox library (read-only)…";
+    try{
+      const plan = await rbPost("/api/rekordbox/plan", {});
+      if(!dlg.el.isConnected) return;
+      out.innerHTML = rbPlanSummaryHtml(plan) + `<p class="faint" style="margin:6px 0 0;">Counted with your saved settings. You see the preview again before anything is written.</p>`;
+    } catch(err){
+      if(!dlg.el.isConnected) return;
+      out.innerHTML = `<span>The exact counts appear once these settings are saved: STACKS then shows a preview before it writes anything.</span>
+        <br><span class="faint">${escapeHtml(err.message)}</span>`;
+    }
+  }
+  loadPreview();
+  return dlg;
+}
+
+/* ── Tag & Sync (p03): preview summary between --preview and --apply <hash> ── */
+// pipeline_03 --preview prints "RB_PREVIEW_HASH=<hash>" as its last line.
+function _hashFromLog(lines){
+  for(let i = (lines || []).length - 1; i >= 0; i--){
+    const m = /RB_PREVIEW_HASH=([0-9a-f]{6,64})\b/i.exec(lines[i]) || /--apply\s+([0-9a-f]{6,64})\b/i.exec(lines[i]);
+    if(m) return m[1];
+  }
+  return null;
+}
+const TAG_PREVIEW_ROWS = [   // db/rb_preview.json summary keys, in the order shown; always = shown even when 0
+  ["tracks_in_library", "library tracks", true], ["tracks_tagged", "in Rekordbox and analysed (these get tags)", true],
+  ["skipped_not_in_rb", "skipped: not in Rekordbox yet"], ["skipped_not_analysed", "of those: imported but not analysed"],
+  ["missing_files", "files missing (ignored)"],
+  ["assignments_added", "tag assignments added"], ["assignments_removed", "tag assignments removed"],
+  ["edits_applied", "tracks with your edits from the STACKS tag editor"],
+  ["edits_pending", "of your edits wait until Rekordbox has imported and analysed the track"],
+  ["spotify_added", "tracks added to Spotify tag lists"], ["spotify_removed", "tracks taken off Spotify tag lists"],
+  ["flag_remove", "tracks flagged Remove (moved to the bin)"], ["flag_redownload", "tracks flagged Redownload (moved to the bin, downloaded again)"],
+  ["rb_changes", "changes to Rekordbox's tags / groups / STACKS playlists"],
+  ["rb_duplicate_rows", "files in Rekordbox more than once (only the first copy gets tags)"],
+  ["vibe_scored_outdated", "tracks with old vibe scores (Embed re-scores them once)"],
+];
+function _trackLabel(x){
+  if(x && typeof x === "object"){
+    if(x.title) return (x.artist ? x.artist + " – " : "") + x.title;
+    return _baseName(x.path || x.file || JSON.stringify(x));
+  }
+  return _baseName(x);
+}
+function tagPreviewHtml(pv){
+  let h = "";
+  if(pv.resync_hold || pv.after_restore){
+    h += `<div class="rb-note">Rekordbox was restored from a backup. Check this preview before you apply it.</div>`;
+  }
+  const s = pv.summary;
+  if(s && typeof s === "object"){
+    const known = new Set(TAG_PREVIEW_ROWS.map(r=> r[0]).concat(["writes", "vibe_scored_current"]));
+    const rows = TAG_PREVIEW_ROWS.filter(([k, , always])=> s[k] != null && (always || _num(s[k])))
+      .map(([k, label])=> [s[k], label])
+      .concat(Object.entries(s).filter(([k, v])=> !known.has(k) && typeof v === "number" && v).map(([k, v])=> [v, k.replace(/_/g, " ")]));
+    if(rows.length) h += `<table class="rb-kv">${rows.map(([v, label])=>`<tr><td class="n">${escapeHtml(String(v))}</td><td>${escapeHtml(label)}</td></tr>`).join("")}</table>`;
+    if(s.writes === false) h += `<p style="margin:6px 0 0;">Nothing to write: Rekordbox already matches.</p>`;
+  } else if(typeof s === "string"){
+    h += `<p style="margin:0;">${escapeHtml(s)}</p>`;
+  }
+  const secs = pv.sections || pv.per_section || pv.by_section;
+  if(secs && typeof secs === "object"){
+    const cell = (c, ...keys)=>{ for(const k of keys){ if(c && c[k] != null) return _num(Array.isArray(c[k]) ? c[k].length : c[k]); } return 0; };
+    const entries = (Array.isArray(secs) ? secs.map(x=> [x.section || x.name || "?", x]) : Object.entries(secs))
+      .filter(([, c])=> cell(c, "add", "added", "adds") || cell(c, "remove", "removed", "removes") || _num(c && c.tracks_kept));
+    if(entries.length){
+      const why = (name, c)=>{
+        const p = [];
+        if(_num(c && c.tracks_first)) p.push(`${_num(c.tracks_first)} first`);
+        if(_num(c && c.tracks_changed)) p.push(`${_num(c.tracks_changed)} changed`);
+        if(_num(c && c.tracks_kept)) p.push(`${_num(c.tracks_kept)} kept`);
+        return p.join(" · ");
+      };
+      const whyTip = "Tracks: first = no tag of this group in Rekordbox yet; changed = already had one, the result changed; kept = already tagged (by you or an earlier run), left as it is — tick “Overwrite tags” to re-tag them.";
+      h += `<table class="rb-kv"><tr><td></td><td class="n faint">added</td><td class="n faint">removed</td><td class="faint" title="${escapeHtml(whyTip)}">tracks ⓘ</td></tr>`
+        + entries.map(([name, c])=>`<tr><td>${escapeHtml(name)}</td><td class="n">+${cell(c, "add", "added", "adds")}</td><td class="n">−${cell(c, "remove", "removed", "removes")}</td><td class="faint">${escapeHtml(why(name, c))}</td></tr>`).join("")
+        + `</table>`;
+    }
+  }
+  const ra = pv.recently_added;
+  if(ra && ra.mode === "smart" && _num(ra.remove)){
+    h += `<p style="margin:6px 0 0;">Recently Added → date-based smart list (${_plural(_num(ra.remove), "track")}, one time).</p>`;
+  }
+  const rp = pv.rb_plan;
+  if(rp && rp.summary && _num(rp.summary.changes)){
+    h += `<div style="margin-top:8px;"><b>Rekordbox tag setup</b> (done in the same write):</div>` + rbPlanSummaryHtml(rp);
+  }
+  if(pv.spotify && pv.spotify.enabled === false){
+    h += `<p class="faint" style="margin:6px 0 0;">Spotify tag lists are off: your Set Position / Floor / Flag tags in Rekordbox change only by your own edits.</p>`;
+  }
+  const sk = pv.skipped_not_in_rb;
+  const skList = Array.isArray(sk) ? sk : [];
+  const skN = Array.isArray(sk) ? sk.length : _num(sk);
+  if(skN){
+    h += `<p style="margin:10px 0 4px;">${_plural(skN, "track")} skipped: not in Rekordbox yet, or not analysed. They're tagged on a later run once Rekordbox has them.</p>`;
+    if(skList.length) h += `<div class="rb-scroll">${skList.slice(0, 200).map(x=> escapeHtml(_trackLabel(x))).join("<br>")}${skList.length > 200 ? "<br>…" : ""}</div>`;
+  }
+  // Readable notes come from pipeline_03 (note_lines); raw warning codes are never shown.
+  (Array.isArray(pv.notes) ? pv.notes : []).forEach(t=>{
+    h += `<p class="faint" style="margin:4px 0 0;">${escapeHtml(String(t))}</p>`;
+  });
+  if(!h) h = `<p style="margin:0;">The preview is ready. Its summary is in the pipeline log.</p>`;
+  h += `<p style="margin:10px 0 0;">Apply backs up Rekordbox first${STATE.config.sp_tag_lists_enabled ? ", then writes Rekordbox and your Spotify tag lists" : ""}. Keep Rekordbox closed.</p>`;
+  return h;
+}
+async function showTagPreview(partOfAll){
+  let pv = null, err = null;
+  try{ pv = await rbFetch("/api/rekordbox/preview"); }catch(e){ err = e; }
+  if(!pv || typeof pv !== "object") pv = {};
+  if(!pv.hash){
+    const h = _hashFromLog(PIPELINE.p03Lines);
+    if(h) pv.hash = h;
+  }
+  if(!pv.hash){
+    showDialog("Tag & Sync preview",
+      `<p style="margin:0;">The preview finished (see the log), but STACKS couldn't read its confirmation code, so it can't apply it from here. Nothing was written.</p>`
+      + (err ? `<p class="faint" style="margin:8px 0 0;">${escapeHtml(err.message)}</p>` : ""));
+    _finishRun(partOfAll);
+    return;
+  }
+  // Without the preview file there are no counts to show: say so plainly and don't
+  // make "Apply" the default button.
+  const blind = !pv.summary;
+  const body = blind
+    ? `<div class="rb-note warn">STACKS couldn't read the preview's counts${err ? " (" + escapeHtml(err.message) + ")" : ""}. They are in the pipeline log above. Check them there before you apply, or cancel and run Tag & Sync again.</div>`
+    : tagPreviewHtml(pv);
+  const dlg = showDialog("Tag & Sync: check the changes", body, [
+    {label:"Cancel", primary: blind, onClick: ()=>{ appendPipelineLog("⏹ tag changes not applied"); _finishRun(partOfAll); }},
+    {label: blind ? "Apply anyway" : "Apply changes", primary: !blind, onClick: ()=>{ runStage("p03", partOfAll, {phase:"apply", hash: pv.hash}); }},
+  ]);
+  dlg.el.querySelector(".setup-card").style.maxWidth = "580px";
+}
+
+/* ── Import to Rekordbox: "Done" = check which new tracks Rekordbox has + analysed ── */
+async function rbImportCheck(stageId){
+  const dlg = showDialog("Import to Rekordbox", `<p style="margin:0;">Checking your Rekordbox collection (read-only)…</p>`, [{label:"Cancel"}]);
+  dlg.el.querySelector(".setup-card").style.maxWidth = "560px";
+  const cont = {label:"Continue", primary:true, onClick: ()=>{ _markManualDone(stageId); }};
+  const again = {label:"Check again", onClick: ()=>{ run(); return false; }};
+  async function run(){
+    dlg.body.innerHTML = `<p style="margin:0;">Checking your Rekordbox collection (read-only)…</p>`;
+    dlg.setButtons([{label:"Cancel"}]);
+    let r;
+    try{ r = await rbFetch("/api/rekordbox/import-check?since_last_tag=true"); }
+    catch(err){
+      if(!dlg.el.isConnected) return;
+      dlg.body.innerHTML = `<p style="margin:0;">STACKS couldn't check Rekordbox. Tag & Sync still only tags tracks Rekordbox has.</p>${rbErrHtml(err)}`;
+      dlg.setButtons([{label:"Close"}, again, {...cont, label:"Continue anyway"}]);
+      return;
+    }
+    if(!dlg.el.isConnected) return;
+    const c = r.counts || {};
+    const present = _num(c.present_analysed != null ? c.present_analysed : (r.present_analysed || []).length);
+    const missing = r.missing || [], notAn = r.not_analysed || [];
+    const expected = _num(r.expected != null ? r.expected : present + missing.length + notAn.length);
+    let h;
+    if(!expected){
+      h = `<p style="margin:0;">No new or untagged tracks to check: Rekordbox has everything Tag & Sync needs.</p>`;
+    } else {
+      h = `<p style="margin:0;"><b>${present} of ${expected}</b> new or untagged tracks are in Rekordbox and analysed.</p>`;
+      const list = (title, arr)=> arr.length
+        ? `<p style="margin:10px 0 4px;">${title}</p><div class="rb-scroll">${arr.slice(0, 300).map(p=> escapeHtml(_baseName(p))).join("<br>")}${arr.length > 300 ? "<br>…" : ""}</div>` : "";
+      h += list(`${_plural(missing.length, "track")} ${missing.length === 1 ? "isn't" : "aren't"} in Rekordbox's Collection yet:`, missing);
+      h += list(`${_plural(notAn.length, "track")} ${notAn.length === 1 ? "is" : "are"} in Rekordbox but not analysed yet:`, notAn);
+      if(missing.length || notAn.length){
+        h += `<p style="margin:10px 0 0;">Tag & Sync tags only the tracks Rekordbox has analysed. The others are skipped now and tagged on a later run. Import or analyse them in Rekordbox and press Check again, or continue.</p>`;
+      }
+    }
+    dlg.body.innerHTML = h;
+    dlg.setButtons([{label:"Not yet"}, again, cont]);
+  }
+  run();
+}
+
+/* ── Settings › Rekordbox: status line + backups & rollback ── */
+let _rbSnaps = [];
+const RB_REASON_TEXT = {baseline:"first backup, kept for good", "pre-restore":"made before a restore", pre_restore:"made before a restore",
+  manual:"made by hand", "tag setup":"before tag setup", tag_setup:"before tag setup", tag:"before Tag & Sync", tag_sync:"before Tag & Sync"};
+function _rbReasonText(r){ return RB_REASON_TEXT[r] || String(r || "backup").replace(/[_-]+/g, " "); }
+async function rbLoadStatus(){
+  const el = document.getElementById("sp-rb-status");
+  if(!el) return;
+  if(!_spLoadedRb){ el.innerHTML = ""; return; }
+  el.textContent = "Checking Rekordbox…";
+  try{ el.innerHTML = rbStatusHtml(await rbFetch("/api/rekordbox/status")); }
+  catch(err){ el.innerHTML = `<span class="faint">${escapeHtml(err.message)}</span>`; }
+}
+async function rbLoadBackups(){
+  const box = document.getElementById("sp-rb-snaps"), holdEl = document.getElementById("sp-rb-hold");
+  if(!box) return;
+  box.innerHTML = `<div class="rb-snap-row faint">Loading…</div>`;
+  let d;
+  try{ d = await rbFetch("/api/rekordbox/snapshots"); }
+  catch(err){
+    holdEl.innerHTML = "";
+    box.innerHTML = `<div class="rb-snap-row faint">${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  _rbSnaps = d.snapshots || [];
+  const hold = d.resync_hold;
+  holdEl.innerHTML = hold
+    ? `<div class="rb-note">Rekordbox was restored from a backup${hold.snapshot_id ? ` (<span class="mono">${escapeHtml(hold.snapshot_id)}</span>)` : ""}. The next Tag & Sync run shows a preview before it writes again.</div>` : "";
+  box.innerHTML = _rbSnaps.length ? _rbSnaps.map(s=>{
+    const meta = [_rbReasonText(s.reason)];
+    if(s.size_total) meta.push(fmtBytes(s.size_total));
+    if(s.songmytag_count != null) meta.push(_plural(_num(s.songmytag_count), "tag assignment"));
+    if(s.rb_version) meta.push("Rekordbox " + s.rb_version);
+    const badges = (s.pinned ? ` <span class="badge">kept</span>` : "")
+      + (s.verified === false ? ` <span class="badge badge-warn" title="${escapeHtml((s.problems || []).join("; ") || "This backup didn't pass its check")}">not verified</span>` : "");
+    return `<div class="rb-snap-row">
+      <div class="rb-snap-main"><div>${escapeHtml(fmtWhen(s.created))}${badges}</div>
+        <div class="rb-snap-meta">${escapeHtml(meta.join(" · "))}</div></div>
+      <button type="button" class="btn btn-sm" data-rb-restore="${escapeHtml(s.id)}" title="Put Rekordbox back to this backup">Restore…</button>
+    </div>`;
+  }).join("") : `<div class="rb-snap-row faint">No backups yet. STACKS makes one before it first writes to Rekordbox.</div>`;
+}
+function rbRefreshSettings(){
+  const panel = document.getElementById("settings-panel");
+  if(panel && panel.style.display !== "none"){ rbLoadStatus(); rbLoadBackups(); }
+}
+async function rbSnapshotNow(btn){
+  if(!(await waitForRekordboxClosed("Close Rekordbox so STACKS can back up a consistent copy of its library."))) return;
+  btn.disabled = true; btn.textContent = "Backing up…";
+  try{
+    const m = await rbPost("/api/rekordbox/snapshot", {reason:"manual"});
+    toast("Rekordbox backed up" + (m && m.id ? ": " + m.id : ""));
+  } catch(err){
+    showDialog("Backup didn't work", rbErrHtml(err));
+  } finally {
+    btn.disabled = false; btn.textContent = "Back up now";
+    rbLoadBackups();
+  }
+}
+async function openRbRestore(snap){
+  let st = null;
+  try{ st = await rbFetch("/api/rekordbox/status"); }catch(_){ /* the restore re-checks */ }
+  const id = snap.id;
+  const dlg = showDialog("Restore a Rekordbox backup", `
+    <p style="margin:0;">Put Rekordbox back to the backup from <b>${escapeHtml(fmtWhen(snap.created))}</b> (${escapeHtml(_rbReasonText(snap.reason))}).</p>
+    <ul class="rb-list">
+      <li>Rekordbox's library and playlists go back to that moment. Anything you did in Rekordbox since then is undone.</li>
+      <li>STACKS backs up the current state first, so this restore can be undone too.</li>
+      <li>The next Tag & Sync run shows a preview before it writes again.</li>
+      <li>Spotify isn't changed by a restore: STACKS never deletes playlists.</li>
+    </ul>
+    ${st && st.cloud_signed_in ? `<div class="rb-note warn"><b>Pause Cloud Library Sync first.</b> ${escapeHtml(RB_CLOUD_TEXT)}</div>` : ""}
+    <div class="setup-checkbox-row"><input type="checkbox" class="rbr-ledger" id="rbr-ledger" checked>
+      <label for="rbr-ledger" style="font-size:12.5px;">Also restore STACKS's track database and sync ledger from that backup (recommended: they belong together)</label></div>
+    <div class="setup-field"><label for="rbr-confirm">Type <span class="mono" style="color:var(--accent-warn);">${escapeHtml(id)}</span> to confirm</label>
+      <input type="text" class="rbr-confirm" id="rbr-confirm" autocomplete="off" spellcheck="false"></div>`,
+    [{label:"Cancel"},
+     {label:"Restore", warn:true, key:"restore", disabled:true, onClick: async d=>{
+        const confirm = d.body.querySelector(".rbr-confirm").value.trim();
+        const both = d.body.querySelector(".rbr-ledger").checked;
+        if(confirm !== id || d._restoring) return false;
+        // Busy before the first await: a second click while STACKS checks Rekordbox would
+        // otherwise start a second restore and hide the first pre-restore backup's id.
+        d._restoring = true;
+        d.setBusy(true);
+        if(!(await waitForRekordboxClosed("Rekordbox must be closed while STACKS restores the backup.", {restore:true}))){
+          d._restoring = false; d.setBusy(false);
+          const b = d.button && d.button("restore"); if(b) b.disabled = input.value.trim() !== id;
+          return false;
+        }
+        d.body.innerHTML = `<p style="margin:0;">Restoring… keep Rekordbox closed.</p>`;
+        try{
+          const r = await rbPost("/api/rekordbox/restore", {id, confirm, restore_ledger: both, restore_music_db: both});
+          let h = `<p style="margin:0;">Done. Rekordbox is back to the backup from ${escapeHtml(fmtWhen(snap.created))}. Open Rekordbox to check it.</p>`;
+          if(r.pre_restore_snapshot) h += `<p style="margin:8px 0 0;">The state before the restore was saved as <span class="mono">${escapeHtml(r.pre_restore_snapshot)}</span>, so you can go back to it.</p>`;
+          const warns = r.warnings || [];
+          if(warns.some(w=> String(w).startsWith("music_db_not_restored"))) h += `<div class="rb-note warn">STACKS's track database was in use and wasn't restored. Close anything that uses it and restore again to bring it back too.</div>`;
+          warns.filter(w=> !String(w).startsWith("music_db_not_restored")).forEach(w=>{ h += `<p class="faint" style="margin:4px 0 0;">${escapeHtml(w)}</p>`; });
+          if(_num(r.spotify_ops)) h += `<p style="margin:8px 0 0;">That run also changed ${_plural(_num(r.spotify_ops), "Spotify tag list entry", "Spotify tag list entries")}. Spotify isn't changed by a restore.</p>`;
+          if(r.cloud_signed_in) h += `<div class="rb-note warn">${escapeHtml(RB_CLOUD_TEXT)}</div>`;
+          h += `<p style="margin:8px 0 0;">The next Tag & Sync run shows a preview before it writes.</p>`;
+          d.body.innerHTML = h;
+          d.setButtons([{label:"Close", primary:true}]);
+          if(both) loadRealData().then(()=>{ renderTracks(); renderClusters(); renderTagDiff(); }).catch(()=>{});
+        } catch(err){
+          d.body.innerHTML = `<p style="margin:0;">STACKS stopped the restore:</p>${rbErrHtml(err)}`;
+          d.setButtons([{label:"Close"}]);
+        }
+        rbRefreshSettings();
+        return false;
+     }}]);
+  dlg.el.querySelector(".setup-card").style.maxWidth = "560px";
+  const input = dlg.body.querySelector(".rbr-confirm");
+  input.addEventListener("input", ()=>{ const b = dlg.button("restore"); if(b) b.disabled = input.value.trim() !== id; });
+}
+
+/* ── Tag list editor (wizard + Settings): GET/POST /api/config/tags ──
+   Edits a copy of tags.catalog. Ids are kept (a changed name is a rename in Rekordbox
+   and Spotify, not a new tag); removing a tag only stops STACKS syncing it. */
+const TE_SECTIONS_FALLBACK = [
+  {name:"Genre", group:"genre", prefix:"", auto:true}, {name:"Set Position", group:"set_position", prefix:"", auto:false},
+  {name:"Vibe", group:"vibe", prefix:"", auto:true}, {name:"Floor", group:"extras", prefix:"Floor - ", auto:false},
+  {name:"Flag", group:"extras", prefix:"Flag - ", auto:false}, {name:"Comp", group:"extras", prefix:"Comp - ", auto:true},
+];
+const TE_ROLE_TEXT = {
+  recently_added: ["new tracks", "STACKS sets this on newly added tracks (or uses a date-based playlist instead, with STACKS Tag Playlists on)"],
+  remove: ["removes the file", "Tracks with this tag are moved to the bin by Tag & Sync"],
+  redownload: ["re-downloads", "Tracks with this tag are moved to the bin and downloaded again"],
+};
+let _teOpen = false;
+async function openTagEditor(opts){
+  opts = opts || {};
+  if(_teOpen) return;
+  _teOpen = true;
+  let info;
+  try{ info = await rbFetch("/api/config/tags"); }
+  catch(err){ _teOpen = false; toast(err.message); return; }
+  const sections = (Array.isArray(info.sections) && info.sections.length) ? info.sections : TE_SECTIONS_FALLBACK;
+  const secOf = name => sections.find(s=> s.name === name) || {name, group:"extras", prefix:"", auto:false};
+  const maxPer = _num(info.limits && info.limits.max_per_group) || 50;
+  const spMax = _num(info.limits && info.limits.sp_name_max) || 100;
+  const suffix = typeof info.sp_suffix === "string" ? info.sp_suffix : " [RB]";
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const TE = {cat: clone(info.catalog || {groups:[], tags:[]}), useDefaults: null, dirty: false, seq: 0, open: {}};
+  const origName = new Map((info.catalog && info.catalog.tags || []).map(t=> [t.id, t.name]));
+  const origGroup = new Map((info.catalog && info.catalog.groups || []).map(g=> [g.id, g.rb_name]));
+  const pend = {};
+  const pr = info.pending_renames || {};
+  [["rb", "Rekordbox"], ["sp", "Spotify"], ["smart", "The STACKS playlist"]].forEach(([side, label])=>
+    (pr[side] || []).forEach(p=>{ (pend[p.tag_id] = pend[p.tag_id] || []).push(`${label} still says “${escapeHtml(p.old)}”`); }));
+  const gpend = {}; (pr.groups || []).forEach(p=>{ gpend[p.group_id] = p.old; });
+  const keyTags = ()=> TE.cat.tags.forEach(t=>{ if(!t._k) t._k = "k" + (TE.seq++); });
+  keyTags();
+
+  const ov = document.createElement("div");
+  ov.className = "setup-overlay";
+  ov.innerHTML = `<div class="setup-card te-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+      <h1 style="margin:0;">Tag list</h1>
+      <button type="button" data-te-act="close" style="background:none;border:none;color:var(--text-dim);font-size:18px;cursor:pointer;line-height:1;padding:2px 6px;" title="Close">&times;</button>
+    </div>
+    <p class="setup-sub">The tags STACKS writes to Rekordbox's My Tags and, with Spotify tag lists on, keeps as Spotify playlists.
+      Removing a tag only stops STACKS syncing it: nothing is deleted in Rekordbox or Spotify. Renaming keeps the tag and its tracks.</p>
+    <div class="te-toolbar">
+      <button type="button" class="btn btn-sm" data-te-act="defaults" title="Replace the list with STACKS's own tag list">Start from STACKS list</button>
+      <button type="button" class="btn btn-sm" data-te-act="empty" title="Remove all tags except the ones STACKS acts on">Start empty</button>
+      <span class="faint" style="font-size:11.5px;" data-te-pending></span>
+    </div>
+    <div class="setup-problems" data-te-problems style="display:none;"></div>
+    <div data-te-body></div>
+    <div class="setup-actions" style="gap:8px;">
+      <button type="button" class="btn" data-te-act="close">Cancel</button>
+      <button type="button" class="btn btn-primary" data-te-act="save">Save tag list</button>
+    </div></div>`;
+  document.body.appendChild(ov);
+  const bodyEl = ov.querySelector("[data-te-body]");
+  const probEl = ov.querySelector("[data-te-problems]");
+  const saveBtn = ov.querySelector('[data-te-act="save"]');
+  const nPend = Object.keys(pend).length + Object.keys(gpend).length;
+  ov.querySelector("[data-te-pending]").textContent = nPend
+    ? `${_plural(nPend, "rename")} from earlier still to be applied (marked below).` : "";
+
+  const groupOn = gid => { const g = TE.cat.groups.find(x=> x.id === gid); return !g || g.in_rb !== false; };
+  const countInRb = gid => groupOn(gid) ? TE.cat.tags.filter(t=> (t.group || secOf(t.section).group) === gid && t.in_rb !== false).length : 0;
+  const shownPrefix = (t, sec) => (sec.prefix && (t.name || "").startsWith(sec.prefix)) ? sec.prefix : "";
+  const renameWhere = t => {
+    const w = [];
+    if(info.rekordbox_enabled && t.in_rb !== false) w.push("Rekordbox by the next tag setup or Tag & Sync run");
+    if(info.tag_lists_enabled && t.sp_list) w.push("Spotify by the next Download");
+    return w.length ? " It is renamed in " + w.join(", and in ") + "." : "";
+  };
+  const noteFor = t => {
+    if(t.id && origName.has(t.id) && origName.get(t.id) !== t.name){
+      return `Renamed from “${escapeHtml(origName.get(t.id))}”.${renameWhere(t)}`;
+    }
+    if(t.id && pend[t.id]) return "Rename still to be applied: " + pend[t.id].join("; ") + ".";
+    return "";
+  };
+  const groupNote = g => {
+    if(origGroup.has(g.id) && origGroup.get(g.id) !== g.rb_name) return `Renamed from “${escapeHtml(origGroup.get(g.id))}”.${info.rekordbox_enabled ? " It is renamed in Rekordbox by the next tag setup or Tag & Sync run." : ""}`;
+    if(gpend[g.id]) return `Rename still to be applied: Rekordbox still says “${escapeHtml(gpend[g.id])}”.`;
+    return "";
+  };
+  const rowHtml = (t, sec) => {
+    const pfx = shownPrefix(t, sec);
+    const disp = pfx ? t.name.slice(pfx.length) : (t.name || "");
+    const role = t.role && TE_ROLE_TEXT[t.role]
+      ? `<span class="badge" title="${escapeHtml(TE_ROLE_TEXT[t.role][1])}">${escapeHtml(TE_ROLE_TEXT[t.role][0])}</span>` : "";
+    return `<div class="te-row" data-k="${t._k}">
+      <div class="te-name">${pfx ? `<span class="te-prefix">${escapeHtml(pfx)}</span>` : ""}<input type="text" data-te="name" data-pfx="${escapeHtml(pfx)}" value="${escapeHtml(disp)}" spellcheck="false" aria-label="Tag name"></div>
+      ${role}
+      <label title="Write this tag to Rekordbox"><input type="checkbox" data-te="in_rb" ${t.in_rb !== false ? "checked" : ""}> Rekordbox</label>
+      <label title="${sec.auto ? "Tags STACKS sets itself have no Spotify list" : "Keep a Spotify playlist for this tag"}"><input type="checkbox" data-te="sp_list" ${t.sp_list ? "checked" : ""} ${sec.auto ? "disabled" : ""}> Spotify list</label>
+      <button type="button" class="te-x" data-te="remove" title="Stop syncing this tag (nothing is deleted in Rekordbox or Spotify)">✕</button>
+      <div class="te-note">${noteFor(t)}</div>
+    </div>`;
+  };
+  const sectionHtml = sec => {
+    const tags = TE.cat.tags.filter(t=> t.section === sec.name);
+    const open = TE.open[sec.name] != null ? TE.open[sec.name] : tags.length <= 15;
+    return `<details class="te-section" data-sec="${escapeHtml(sec.name)}" ${open ? "open" : ""}>
+      <summary>${escapeHtml(sec.name)} · ${tags.length} · ${sec.auto ? "set by STACKS" : "set by you"}</summary>
+      ${tags.map(t=> rowHtml(t, sec)).join("") || `<div class="faint" style="font-size:12px;padding:2px 0;">No tags.</div>`}
+      <div class="te-add"><input type="text" data-te-addname placeholder="New ${escapeHtml(sec.name)} tag" spellcheck="false">
+        <button type="button" class="btn btn-sm" data-te-add="${escapeHtml(sec.name)}">Add</button></div>
+    </details>`;
+  };
+  const render = ()=>{
+    keyTags();
+    bodyEl.innerHTML = TE.cat.groups.map(g=>{
+      const secs = sections.filter(s=> s.group === g.id);
+      return `<div class="te-group${g.in_rb === false ? " off" : ""}" data-g="${escapeHtml(g.id)}">
+        <div class="te-group-head">
+          <input type="text" data-te-g="rb_name" value="${escapeHtml(g.rb_name || "")}" title="Name of this My Tag group in Rekordbox" spellcheck="false">
+          <label title="Write this group's tags to Rekordbox"><input type="checkbox" data-te-g="in_rb" ${g.in_rb !== false ? "checked" : ""}> Add to Rekordbox</label>
+          <span class="te-count" data-te-count></span>
+        </div>
+        <div class="te-note" data-te-gnote>${groupNote(g)}</div>
+        ${secs.map(sectionHtml).join("")}
+      </div>`;
+    }).join("");
+    updateCounts();
+  };
+  const updateCounts = ()=>{
+    bodyEl.querySelectorAll(".te-group").forEach(el=>{
+      const gid = el.dataset.g;
+      const n = countInRb(gid), c = el.querySelector("[data-te-count]");
+      c.textContent = groupOn(gid) ? `${n} / ${maxPer} in Rekordbox` : "not in Rekordbox";
+      c.classList.toggle("over", n > maxPer);
+      el.classList.toggle("off", !groupOn(gid));
+    });
+  };
+  const tagOf = el => { const row = el.closest(".te-row"); return row ? TE.cat.tags.find(t=> t._k === row.dataset.k) : null; };
+  const groupOf = el => { const g = el.closest(".te-group"); return g ? TE.cat.groups.find(x=> x.id === g.dataset.g) : null; };
+  const touch = ()=>{ TE.dirty = true; probEl.style.display = "none"; };
+
+  bodyEl.addEventListener("toggle", e=>{
+    const d = e.target.closest && e.target.closest("details.te-section");
+    if(d) TE.open[d.dataset.sec] = d.open;
+  }, true);
+  bodyEl.addEventListener("input", e=>{
+    const el = e.target;
+    if(el.dataset.te === "name"){
+      const t = tagOf(el); if(!t) return;
+      const pfx = el.dataset.pfx || "";
+      const v = el.value.trim();
+      t.name = (pfx && !v.startsWith(pfx)) ? pfx + v : v;
+      el.closest(".te-row").querySelector(".te-note").innerHTML = noteFor(t);
+      touch();
+    } else if(el.dataset.teG === "rb_name"){
+      const g = groupOf(el); if(!g) return;
+      g.rb_name = el.value.trim();
+      el.closest(".te-group").querySelector("[data-te-gnote]").innerHTML = groupNote(g);
+      touch();
+    }
+  });
+  bodyEl.addEventListener("change", e=>{
+    const el = e.target;
+    if(el.dataset.te === "in_rb" || el.dataset.te === "sp_list"){
+      const t = tagOf(el); if(!t) return;
+      t[el.dataset.te] = el.checked;
+      el.closest(".te-row").querySelector(".te-note").innerHTML = noteFor(t);
+      updateCounts(); touch();
+    } else if(el.dataset.teG === "in_rb"){
+      const g = groupOf(el); if(!g) return;
+      g.in_rb = el.checked;
+      updateCounts(); touch();
+    }
+  });
+  const addTag = btn=>{
+    const sec = secOf(btn.dataset.teAdd);
+    const input = btn.parentElement.querySelector("[data-te-addname]");
+    const v = input.value.trim();
+    if(!v){ input.focus(); return; }
+    const name = (sec.prefix && !v.startsWith(sec.prefix)) ? sec.prefix + v : v;
+    // No id: the server gives the new tag one. A user tag gets a Spotify list by
+    // default, since that list is how its tracks get the tag.
+    TE.cat.tags.push({section: sec.name, group: sec.group, name, in_rb: true, sp_list: !sec.auto, role: null});
+    TE.open[sec.name] = true;
+    touch(); render();
+    const rows = bodyEl.querySelectorAll(`details[data-sec="${CSS.escape(sec.name)}"] [data-te-addname]`);
+    if(rows[0]) rows[0].focus();
+  };
+  bodyEl.addEventListener("click", e=>{
+    const rm = e.target.closest('[data-te="remove"]');
+    if(rm){
+      const t = tagOf(rm); if(!t) return;
+      TE.cat.tags = TE.cat.tags.filter(x=> x !== t);
+      touch(); render(); return;
+    }
+    const add = e.target.closest("[data-te-add]");
+    if(add) addTag(add);
+  });
+  bodyEl.addEventListener("keydown", e=>{
+    if(e.key === "Enter" && e.target.matches("[data-te-addname]")){
+      e.preventDefault();
+      addTag(e.target.parentElement.querySelector("[data-te-add]"));
+    }
+  });
+
+  const validate = ()=>{
+    const probs = [], seen = new Set(), gseen = new Set();
+    TE.cat.groups.forEach(g=>{
+      const n = (g.rb_name || "").trim().toLowerCase();
+      if(!n) probs.push("A tag group has no name.");
+      else if(gseen.has(n)) probs.push(`Two tag groups are called “${g.rb_name}”.`);
+      gseen.add(n);
+    });
+    TE.cat.tags.forEach(t=>{
+      const sec = secOf(t.section);
+      const nm = (t.name || "").trim();
+      if(!nm || nm === (sec.prefix || "").trim()) probs.push(`A ${t.section} tag has no name.`);
+      else if(seen.has(nm.toLowerCase())) probs.push(`“${nm}” is in the list twice.`);
+      else seen.add(nm.toLowerCase());
+      if(t.sp_list && (nm.replace(/\//g, "-") + suffix).length > spMax)
+        probs.push(`“${nm}” is too long for a Spotify playlist name (at most ${spMax} characters, “${suffix.trim()}” included).`);
+    });
+    TE.cat.groups.forEach(g=>{
+      const n = countInRb(g.id);
+      if(n > maxPer) probs.push(`${g.rb_name || g.id} has ${n} tags for Rekordbox; the limit is ${maxPer}. Untick “Rekordbox” on some, or remove them.`);
+    });
+    return [...new Set(probs)];
+  };
+  const showProblems = list=>{
+    probEl.innerHTML = list.map(escapeHtml).join("<br>");
+    probEl.style.display = list.length ? "block" : "none";
+    if(list.length) probEl.scrollIntoView({block:"nearest"});
+  };
+  const close = ()=>{ ov.remove(); _teOpen = false; };
+  const askClose = ()=>{
+    if(!TE.dirty){ close(); return; }
+    showDialog("Discard your changes?", `<p style="margin:0;">The tag list has changes that aren't saved.</p>`,
+      [{label:"Keep editing"}, {label:"Discard", warn:true, onClick: close}]);
+  };
+  const save = async ()=>{
+    const probs = validate();
+    if(probs.length){ showProblems(probs); return; }
+    const catalog = Object.assign({}, TE.cat, {tags: TE.cat.tags.map(t=>{
+      const o = {};
+      Object.keys(t).forEach(k=>{ if(!k.startsWith("_")) o[k] = t[k]; });
+      o.name = String(o.name || "").trim();
+      return o;
+    })});
+    const payload = {catalog};
+    if(TE.useDefaults !== null) payload.use_defaults = TE.useDefaults;
+    saveBtn.disabled = true; saveBtn.textContent = "Saving…";
+    let out;
+    try{ out = await rbPost("/api/config/tags", payload); }
+    catch(err){
+      const probs = err.body && Array.isArray(err.body.problems) ? err.body.problems : [];
+      showProblems(probs.length ? ["The tag list wasn't saved:"].concat(probs.map(p=> (p && p.message) || String(p)))
+                                : [err.message]);
+      saveBtn.disabled = false; saveBtn.textContent = "Save tag list";
+      return;
+    }
+    const changed = TE.dirty;
+    close();
+    applyTagCatalog(out);
+    fetch("/api/config/sync-tags").then(r=> r.json()).then(d=>{ SYNC_TAG_NAMES = new Set(d.sync_tags || []); }).catch(()=>{});
+    if(typeof rebuildFilterOptions === "function"){ try{ rebuildFilterOptions("track-", STATE.tracksUI); rebuildFilterOptions("sb-", STATE.sbUI); }catch(_){} }
+    toast("Tag list saved");
+    if(opts.onSaved) opts.onSaved(out);
+    if(!changed || opts.quiet) return;
+    const prs = out.pending_renames || {};
+    const nSp = (prs.sp || []).length;
+    const spNote = out.tag_lists_enabled && nSp ? ` ${_plural(nSp, "Spotify tag list")} ${nSp === 1 ? "is" : "are"} renamed by the next Download.` : "";
+    if(out.rekordbox_enabled){
+      showDialog("Apply the tag list in Rekordbox?",
+        `<p style="margin:0;">Your changes reach Rekordbox with <i>Set up tags in Rekordbox</i> (Settings › Rekordbox) or the next Tag & Sync run. You see a preview first either way.${spNote}</p>`,
+        [{label:"Later"}, {label:"Preview now", primary:true, onClick: ()=>{ openRbTagSetup(); }}]);
+    } else if(spNote){
+      toast(spNote.trim());
+    }
+  };
+  ov.addEventListener("click", e=>{
+    const act = e.target.closest("[data-te-act]");
+    if(!act) return;
+    const a = act.dataset.teAct;
+    if(a === "close") askClose();
+    else if(a === "save") save();
+    else if(a === "defaults"){
+      showDialog("Start from the STACKS list?",
+        `<p style="margin:0;">Replaces your tag list with STACKS's own (the tags it was built with). Tags that aren't in it stop syncing; nothing is deleted in Rekordbox or Spotify.</p>`,
+        [{label:"Cancel"}, {label:"Use STACKS list", primary:true, onClick: ()=>{
+          TE.cat = clone(info.defaults || {groups: TE.cat.groups, tags: []});
+          TE.useDefaults = true; TE.open = {}; touch(); render();
+        }}]);
+    } else if(a === "empty"){
+      showDialog("Start with an empty list?",
+        `<p style="margin:0;">Removes all tags from the list except the flags STACKS acts on (Remove, Redownload, Recently Added). Nothing is deleted in Rekordbox or Spotify; STACKS just stops syncing the removed tags.</p>`,
+        [{label:"Cancel"}, {label:"Start empty", primary:true, onClick: ()=>{
+          TE.cat.tags = TE.cat.tags.filter(t=> t.role);
+          TE.useDefaults = false; TE.open = {}; touch(); render();
+        }}]);
+    }
+  });
+  render();
+}
+
+/* =====================================================================
    SETTINGS PANEL
    ===================================================================== */
+let _spLoadedRb = false;   // Rekordbox sync as saved when Settings opened (the RB tools use the saved config)
 function setupSettingsPanel(){
   const panel = document.getElementById("settings-panel");
   const problemsEl = document.getElementById("sp-problems");
@@ -4172,11 +5406,32 @@ function setupSettingsPanel(){
   const resetBtn = document.getElementById("sp-reset-btn");
 
   const toggleSpRbMaster = ()=>{
-    document.getElementById("sp-rb-master-row").style.display =
-      document.getElementById("sp-rb-enabled").checked ? "" : "none";
+    const on = document.getElementById("sp-rb-enabled").checked;
+    document.getElementById("sp-rb-master-row").style.display = on ? "" : "none";
+    document.getElementById("sp-rb-sub").style.display = on ? "" : "none";
+    document.getElementById("sp-rb-smart-hint").style.display = on ? "" : "none";
+    // Tag setup and the status line read the saved settings: only once RB sync is saved on.
+    document.getElementById("sp-rb-setup").style.display = (on && _spLoadedRb) ? "" : "none";
   };
-  document.getElementById("sp-rb-enabled").addEventListener("change", toggleSpRbMaster);
+  document.getElementById("sp-rb-enabled").addEventListener("change", e=>{
+    toggleSpRbMaster();
+    if(e.target.checked && !_spLoadedRb) openRbEnableDialog("sp", toggleSpRbMaster);
+  });
+  document.getElementById("sp-edit-tags").addEventListener("click", ()=> openTagEditor());
+  document.getElementById("sp-rb-setup").addEventListener("click", ()=> openRbTagSetup());
+  document.getElementById("sp-rb-snap-now").addEventListener("click", e=> rbSnapshotNow(e.currentTarget));
+  document.getElementById("sp-rb-snap-refresh").addEventListener("click", ()=>{ rbLoadStatus(); rbLoadBackups(); });
+  document.getElementById("sp-rb-snaps").addEventListener("click", e=>{
+    const b = e.target.closest("[data-rb-restore]");
+    if(!b) return;
+    const snap = _rbSnaps.find(s=> s.id === b.dataset.rbRestore);
+    if(snap) openRbRestore(snap);
+  });
 
+  document.getElementById("sp-advanced-args").addEventListener("change", e=>{
+    try{ localStorage.setItem("advancedArgs", e.target.checked ? "1" : "0"); }catch(_){}
+    buildStageGrid();
+  });
   document.getElementById("sp-key-alpha").addEventListener("change", e=>{
     STATE.config.keyAlpha = e.target.checked;
     localStorage.setItem("keyAlpha", String(e.target.checked));
@@ -4197,11 +5452,19 @@ function setupSettingsPanel(){
     document.getElementById("sp-slsk-dir").placeholder = v.soulseek_dir_default || "";
     document.getElementById("sp-slsk-dir").dataset.loaded = v.soulseek_dir || "";
     document.getElementById("sp-update-auto").checked = !!v.updates_check_enabled;
+    document.getElementById("sp-slsk-share").checked = !!v.slskd_share_library;
     document.getElementById("sp-version").textContent = "STACKS v" + (v.version || "?");
     document.getElementById("sp-update-result").textContent = "";
     document.getElementById("sp-rb-enabled").checked = !!v.rekordbox_enabled;
+    _spLoadedRb = !!v.rekordbox_enabled;
+    document.getElementById("sp-sp-taglists").checked = !!v.sp_tag_lists_enabled;
+    document.getElementById("sp-rb-smart").checked = !!v.rb_smart_playlists;
+    if(v.sp_tag_folder) document.getElementById("sp-sp-folder").textContent = v.sp_tag_folder;
     document.getElementById("sp-key-alpha").checked = STATE.config.keyAlpha;
-    document.getElementById("sp-rb-master").value = v.rekordbox_master_db || "";
+    document.getElementById("sp-advanced-args").checked = _advancedArgs();
+    // Same as the wizard: offer the master.db STACKS found, so switching Rekordbox on
+    // later in Settings doesn't start from an empty path (and a failing preview).
+    document.getElementById("sp-rb-master").value = v.rekordbox_master_db || v.rekordbox_detected || "";
     document.getElementById("sp-sp-id").value = "";
     document.getElementById("sp-sp-id").placeholder = v.spotify_client_id_set ? "•••• already set — leave blank to keep" : "";
     document.getElementById("sp-sp-secret").value = "";
@@ -4216,6 +5479,8 @@ function setupSettingsPanel(){
     problemsEl.style.display = "none";
     toggleSpRbMaster();
     panel.style.display = "flex";
+    rbLoadStatus();      // both show their own error and never block the panel
+    rbLoadBackups();
     // Spotify auth status — refresh each time panel opens
     const authStatusEl = document.getElementById("sp-auth-status");
     const connectBtnEl = document.getElementById("sp-connect-btn");
@@ -4318,11 +5583,14 @@ function setupSettingsPanel(){
           library_root: document.getElementById("sp-library-root").value,
           rekordbox_enabled: document.getElementById("sp-rb-enabled").checked,
           rekordbox_master_db: document.getElementById("sp-rb-master").value,
+          sp_tag_lists_enabled: document.getElementById("sp-sp-taglists").checked,
+          rb_smart_playlists: document.getElementById("sp-rb-smart").checked,
           spotify_client_id: document.getElementById("sp-sp-id").value,
           spotify_client_secret: document.getElementById("sp-sp-secret").value,
           slskd_username: document.getElementById("sp-slskd-user").value,
           slskd_password: document.getElementById("sp-slskd-pass").value,
           updates_check_enabled: document.getElementById("sp-update-auto").checked,
+          slskd_share_library: document.getElementById("sp-slsk-share").checked,
           // only sent when edited, so an untouched field never rewrites the stored value
           ...(document.getElementById("sp-slsk-dir").value.trim() !== (document.getElementById("sp-slsk-dir").dataset.loaded||"")
               ? {soulseek_dir: document.getElementById("sp-slsk-dir").value} : {}),
@@ -4333,7 +5601,15 @@ function setupSettingsPanel(){
         panel.style.display = "none";
         toast("Settings saved");
         if(result.soulseek_change) offerSoulseekMove(result.soulseek_change);
-        STATE.config.rekordbox_enabled = document.getElementById("sp-rb-enabled").checked;
+        const rbOn = document.getElementById("sp-rb-enabled").checked;
+        const rbNewlyOn = rbOn && !_spLoadedRb;
+        _applySetupValues(result.values, {
+          rekordbox_enabled: rbOn,
+          sp_tag_lists_enabled: document.getElementById("sp-sp-taglists").checked,
+          rb_smart_playlists: document.getElementById("sp-rb-smart").checked,
+        });
+        _spLoadedRb = rbOn;
+        if(rbNewlyOn) rbAfterEnable();
         buildStageGrid();
         buildStepper();
         updateMonitorUI();
@@ -4431,7 +5707,8 @@ function init(){
   document.getElementById("dp-close").addEventListener("click", closeDetail);
   document.getElementById("btn-run-all").addEventListener("click", ()=>{
     PIPELINE.fullRunLogFiles = [];
-    runStage(PIPELINE_STAGES[0].id, true);
+    const first = _activePipelineStages().find(s=> !s.manual);   // Download may be switched off
+    if(first) runStage(first.id, true);
   });
   document.getElementById("pill-lastrun").addEventListener("click", ()=> switchView("pipeline"));
   document.getElementById("pill-sync").addEventListener("click", ()=> switchView("tagdiff"));
@@ -4457,16 +5734,34 @@ function showSetupWizard(status){
   rootInput.addEventListener("input", updatePreview);
   updatePreview();
 
-  // Rekordbox is optional: on by default only if its database was found in the usual place.
-  document.getElementById("sw-rb-enabled").checked = firstRun ? !!v.rekordbox_detected : !!v.rekordbox_enabled;
+  // Rekordbox is optional and off until you switch it on: ticking it opens the "Enable
+  // Rekordbox tags" reminders. A database found in the usual place is only prefilled.
+  const swLoadedRb = !!v.rekordbox_enabled;
+  document.getElementById("sw-rb-enabled").checked = swLoadedRb;
   document.getElementById("sw-rb-master").value = v.rekordbox_master_db || v.rekordbox_detected || "";
+  document.getElementById("sw-sp-taglists").checked = !!v.sp_tag_lists_enabled;
+  document.getElementById("sw-rb-smart").checked = !!v.rb_smart_playlists;
+  const found = document.getElementById("sw-rb-found");
+  if(v.rekordbox_detected && !swLoadedRb){
+    found.textContent = "Rekordbox was found on this PC.";
+    found.style.display = "";
+  }
   if(v.spotify_redirect_uri) document.getElementById("sw-redirect-uri").textContent = v.spotify_redirect_uri;
   document.getElementById("sw-sp-id").placeholder = v.spotify_client_id_set ? "•••• already set — leave blank to keep" : "";
   document.getElementById("sw-sp-secret").placeholder = v.spotify_client_secret_set ? "•••• already set — leave blank to keep" : "";
   document.getElementById("sw-slskd-user").placeholder = v.slskd_username_set ? "•••• already set — leave blank to keep" : "";
   document.getElementById("sw-slskd-pass").placeholder = v.slskd_password_set ? "•••• already set — leave blank to keep" : "";
-  const toggleMaster = ()=>{ document.getElementById("sw-rb-master-row").style.display = document.getElementById("sw-rb-enabled").checked ? "" : "none"; };
-  document.getElementById("sw-rb-enabled").addEventListener("change", toggleMaster);
+  const toggleMaster = ()=>{
+    const on = document.getElementById("sw-rb-enabled").checked;
+    document.getElementById("sw-rb-master-row").style.display = on ? "" : "none";
+    document.getElementById("sw-rb-sub").style.display = on ? "" : "none";
+    document.getElementById("sw-rb-smart-hint").style.display = on ? "" : "none";
+  };
+  document.getElementById("sw-rb-enabled").addEventListener("change", e=>{
+    toggleMaster();
+    if(e.target.checked && !swLoadedRb) openRbEnableDialog("sw", toggleMaster);
+  });
+  document.getElementById("sw-edit-tags").addEventListener("click", ()=> openTagEditor());
   toggleMaster();
 
   const problemsEl = document.getElementById("setup-problems");
@@ -4489,6 +5784,8 @@ function showSetupWizard(status){
           library_root: document.getElementById("sw-library-root").value,
           rekordbox_enabled: document.getElementById("sw-rb-enabled").checked,
           rekordbox_master_db: document.getElementById("sw-rb-master").value,
+          sp_tag_lists_enabled: document.getElementById("sw-sp-taglists").checked,
+          rb_smart_playlists: document.getElementById("sw-rb-smart").checked,
           spotify_client_id: document.getElementById("sw-sp-id").value,
           spotify_client_secret: document.getElementById("sw-sp-secret").value,
           slskd_username: document.getElementById("sw-slskd-user").value,
@@ -4498,7 +5795,14 @@ function showSetupWizard(status){
       applyFieldErrors("setup-form", "sw", result.field_errors);
       if(result.setup_complete){
         document.getElementById("setup-wizard").style.display = "none";
+        const rbOn = document.getElementById("sw-rb-enabled").checked;
+        _applySetupValues(result.values, {
+          rekordbox_enabled: rbOn,
+          sp_tag_lists_enabled: document.getElementById("sw-sp-taglists").checked,
+          rb_smart_playlists: document.getElementById("sw-rb-smart").checked,
+        });
         bootApp();
+        if(rbOn && !swLoadedRb) rbAfterEnable();
       } else {
         showSetupSummary(problemsEl, result);
         scrollToFirstError("setup-form");
@@ -4513,9 +5817,19 @@ function showSetupWizard(status){
   });
 }
 
+/* STATE.config from /api/setup's values; `fallback` covers a server that doesn't send a key. */
+function _applySetupValues(values, fallback){
+  const v = values || {}, f = fallback || {};
+  const pick = (k, dflt)=> v[k] != null ? !!v[k] : (f[k] != null ? !!f[k] : dflt);
+  STATE.config.rekordbox_enabled    = pick("rekordbox_enabled", false);
+  STATE.config.download_enabled     = pick("download_enabled", true);
+  STATE.config.sp_tag_lists_enabled = pick("sp_tag_lists_enabled", false);
+  STATE.config.rb_smart_playlists   = pick("rb_smart_playlists", false);
+}
 function bootApp(){
   init();
   refreshSlskdPanel();
+  loadRescoreStatus();
   // Update notice: a few seconds after start-up so it never delays loading the library.
   const pill = document.getElementById("pill-update");
   pill.addEventListener("click", e=>{
@@ -4536,7 +5850,10 @@ function bootApp(){
     loadRealData(),
     fetch("/api/tracks/genres").then(r=>r.json()).then(d=>{
       GENRE_TAGS = d.genres || [];
-      GROUPS.Genre = GENRE_TAGS;
+      _rebuildTagGroups();
+    }).catch(()=>{}),
+    fetch("/api/config/tags").then(r=> r.ok ? r.json() : null).then(d=>{
+      if(d) applyTagCatalog(d);
     }).catch(()=>{}),
     fetch("/api/config/sync-tags").then(r=>r.json()).then(d=>{
       SYNC_TAG_NAMES = new Set(d.sync_tags||[]);
@@ -4678,8 +5995,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     return;
   }
   if(!status.setup_complete){ showSetupWizard(status); return; }
-  STATE.config.rekordbox_enabled = status.values?.rekordbox_enabled ?? true;
-  STATE.config.download_enabled  = status.values?.download_enabled  ?? true;
+  _applySetupValues(status.values);
   bootApp();
 });
 })();
@@ -4704,6 +6020,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       <button id="pp-prev"    class="btn btn-sm" style="background:var(--accent-purple-dim);border-color:var(--accent-purple);color:var(--accent-purple);padding:2px 10px;" title="Previous page">‹</button>
       <button id="pp-next"    class="btn btn-sm" style="background:var(--accent-purple-dim);border-color:var(--accent-purple);color:var(--accent-purple);padding:2px 10px;" title="Next page">›</button>
       <button id="pp-refresh" class="btn btn-sm btn-ghost" style="padding:2px 8px;margin-left:4px;" title="Re-fetch from Spotify">↻</button>
+    </div>
+    <div style="padding:8px 16px;border-bottom:1px solid var(--line);">
+      <input type="search" id="pp-search" placeholder="Search playlists…" autocomplete="off" style="width:100%;box-sizing:border-box;font-size:13px;">
     </div>
     <div id="pp-list" style="overflow-y:auto;flex:1;padding:6px 0;min-height:120px;"></div>
     <div style="padding:10px 16px;border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;">

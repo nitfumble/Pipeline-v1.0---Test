@@ -10,9 +10,13 @@ Execution order:
   pipeline_00  →  pipeline_01  →  [manual RB import]  →  pipeline_02  →  pipeline_03
 
 Cells:
-  1   Ensure all [RB] Spotify playlists exist (create missing, never delete)
-  2   Delta comparison — which tracks are in [RB] playlists but not yet on disk?
-  2b  Optional — extra playlist selector (default off)
+  1   Spotify tag lists ("<tag> [RB]", only when spotify.tag_lists_enabled):
+      create missing ones, rename by ID after a tag rename, never delete/unfollow.
+      IDs and names are kept in db/tag_links.json.
+  2   Delta comparison — which tracks are in the tag lists but not yet on disk?
+      (--no-tag-lists: read them, but queue nothing from them)
+  2b  Optional — extra playlist selector (default off; tag lists and legacy
+      "... [RB]" lists are never offered)
   3   Acquire tracks:
         1. Soulseek downloads folder (small, scanned per track)
         2. Manual dir              (small, scanned per track)
@@ -47,13 +51,20 @@ from rapidfuzz import fuzz
 
 # v1.0: single source of truth for settings + canonical path/IO helpers.
 from config import load
-from dj_paths import to_path, to_path as _root, atomic_write_json, atomic_write_text
+from dj_paths import (to_path, to_path as _root, atomic_write_json, atomic_write_text, progress,
+                      reachable_service_url, windows_service_urls)
+import slsk_match
 from matching import (norm_title as _norm_title, title_score as _title_score,
                       same_version as _same_version,
                       ids_conflict as _ids_conflict, guess_sp_track as _guess_sp_track,
                       folder_match_ok as _folder_match_ok, yt_candidate_ok as _yt_candidate_ok,
-                      conflicting_version as _conflicting_version)
-from fingerprint import fingerprint_file
+                      conflicting_version as _conflicting_version,
+                      same_song_words as _same_song_words, name_key as _name_key,
+                      parse_stem as _parse_stem, title_in_name as _title_in_name)
+from fingerprint import fingerprint_file, same_audio as _same_audio
+from library_merge import (upgrade_stage_files, stacks_downloads, record_download, seed_downloads,
+                           cache_still_valid, holder_of)
+import tag_links
 
 import argparse
 _parser = argparse.ArgumentParser(description="DJ Pipeline - Download & sync tracks")
@@ -72,6 +83,14 @@ _parser.add_argument("--playlist-names",  nargs="*", default=None,
                      help="Pre-selected playlist names from UI (skips interactive input())")
 _parser.add_argument("--no-interactive",  action="store_true",
                      help="Skip all interactive prompts (used when called from web UI)")
+# Spotify tag lists (only when spotify.tag_lists_enabled is on). Default: download them.
+# --no-tag-lists still READS them (ledger memberships, Spotify IDs, popularity depend on
+# that) but doesn't queue their missing tracks for download.
+_tl = _parser.add_mutually_exclusive_group()
+_tl.add_argument("--include-tag-lists", dest="include_tag_lists", action="store_true", default=None,
+                 help="Download missing tracks of the Spotify tag lists (default when tag lists are on)")
+_tl.add_argument("--no-tag-lists",      dest="include_tag_lists", action="store_false",
+                 help="Read the Spotify tag lists but don't download their missing tracks")
 _args = _parser.parse_args()
 
 # %%
@@ -130,23 +149,10 @@ DOWNLOAD_EXTRA_PLAYLISTS = _args.extra_playlists
 
 YTDLP_SLEEP       = _dl.ytdlp_sleep
 
-def _wsl_remap_url(url: str) -> str:
-    # In WSL, 127.0.0.1/localhost routes to WSL loopback, not Windows host.
-    # Windows host IP = default gateway (from `ip route show default`).
-    try:
-        if "microsoft" not in Path("/proc/sys/kernel/osrelease").read_text().lower():
-            return url
-        import subprocess as _sp
-        out = _sp.run(["ip", "route", "show", "default"], capture_output=True, text=True, timeout=5).stdout
-        for line in out.splitlines():
-            if line.startswith("default via"):
-                host_ip = line.split()[2]
-                return url.replace("127.0.0.1", host_ip).replace("localhost", host_ip)
-    except Exception:
-        pass
-    return url
-
-SLSKD_URL         = _wsl_remap_url(_sk.url)
+# slskd runs on Windows; from WSL2 (NAT mode) its 127.0.0.1 is only reachable via the
+# host IP. Use whichever form answers; if none does yet, the host-IP form (as before).
+SLSKD_URL         = (reachable_service_url(_sk.url, "/api/v0/application")
+                     or windows_service_urls(_sk.url)[-1])
 SLSKD_USER        = cfg.secrets["slskd"].get("api_username") or cfg.secrets["slskd"]["username"]
 SLSKD_PASS        = cfg.secrets["slskd"].get("api_password") or cfg.secrets["slskd"]["password"]
 SLSK_SEARCH_WAIT  = _sk.search_wait
@@ -177,9 +183,42 @@ SPOTIFY_REDIRECT_URI  = cfg.spotify.redirect_uri
 SPOTIFY_SCOPES        = cfg.spotify.scopes
 SPOTIFY_CACHE         = str(cfg.spotify.token_cache)
 
-# [RB] Spotify playlists (download sources + tag-sync targets) — from config.
-ALL_RB_PLAYLISTS = cfg.tag_playlists()
-PLAYLIST_TO_TAG  = cfg.playlist_tag_map()
+# Spotify tag lists ("<tag> [RB]"): download sources + tag-sync targets, from the tag
+# catalog (tags marked "Spotify list"). Feature off -> neither created nor read.
+TAG_LISTS_ON    = bool(cfg.spotify.get("tag_lists_enabled", False))
+SP_SUFFIX       = cfg.rekordbox.get("playlist_suffix", " [RB]")
+TAG_LIST_SPECS  = [{"tag_id": t["id"], "rb_name": t["name"], "sp_name": cfg.sp_name(t)}
+                   for t in cfg.catalog_tags() if t.get("sp_list")]
+TAG_SP_NAMES    = [s["sp_name"] for s in TAG_LIST_SPECS]
+TAG_LINKS_FILE  = tag_links.links_path(cfg)
+
+
+def tag_list_mode(enabled: bool, include_flag) -> tuple:
+    """(read, queue) for the Spotify tag lists. include_flag: --include-tag-lists (True),
+    --no-tag-lists (False) or neither (None = include). Reading stays on with
+    --no-tag-lists: the ledger's list memberships, Spotify IDs (reconciler) and
+    popularity come from that read -- only queueing their missing tracks is skipped."""
+    if not enabled:
+        return False, False
+    return True, include_flag is not False
+
+
+def tag_list_track_action(in_ledger: bool, file_gone: bool, queue: bool) -> str:
+    """What Cell 2 does with one tag-list track:
+      "keep"        in the library -> refresh its ledger memberships / Spotify ID
+      "redownload"  ledger entry whose file is gone -> drop the entry, queue it again
+      "download"    not in the library -> queue it
+      "skip"        would be queued, but tag-list downloads are off (--no-tag-lists).
+                    A gone file's ledger entry is left alone then: dropping it only
+                    made sense together with the re-download."""
+    if in_ledger and not file_gone:
+        return "keep"
+    if not queue:
+        return "skip"
+    return "redownload" if in_ledger else "download"
+
+
+READ_TAG_LISTS, QUEUE_TAG_LISTS = tag_list_mode(TAG_LISTS_ON, _args.include_tag_lists)
 
 # ── Init dirs ─────────────────────────────────────────────────────────────────
 for _d in [NEW_AUDIO, DB_DIR, BIN_DIR, TMP_DIR, LOG_DIR, SLSK_DIR] + list(ACQUIRE_SOURCES.values()):
@@ -459,18 +498,24 @@ def already_have(meta: dict, ledger: dict, idx: dict) -> str | None:
     if sp and sp in idx["by_spotid"]:
         return idx["by_spotid"][sp]
 
-    key = _norm(NEW_AUDIO / _clean_fn(meta["artist"], meta["title"]))
-    if key in idx["by_key"]:
-        return key
-    key_flac = _norm(NEW_AUDIO / _clean_fn(meta["artist"], meta["title"], ".flac"))
-    if key_flac in idx["by_key"]:
-        return key_flac
+    for ext in (".mp3", ".flac"):
+        key = _norm(NEW_AUDIO / _clean_fn(meta["artist"], meta["title"], ext))
+        if key in idx["by_key"]:
+            if sp:
+                return key
+            le = ledger.get(key, {})
+            if not le.get("title") or _same_song_words(meta["artist"], meta["title"],
+                                                        le.get("artist", ""), le["title"]):
+                return key
 
     words = _key_words(f"{meta['artist']} {meta['title']}")
     for lw, la, lt, lk in idx["fuzzy"]:
         if not words & lw:
             continue
         if _title_score(meta["artist"], meta["title"], f"{la} - {lt}") >= FUZZY_MATCH_THRESH:
+            # title_score is a substring score: 'Rider On The Storm' -> 'Storm - Storm'
+            if not _same_song_words(meta["artist"], meta["title"], la, lt):
+                continue
             qy, ly = _extract_year(meta.get("title", "")), _extract_year(lt)
             if qy and ly and qy != ly:
                 continue
@@ -666,6 +711,159 @@ def _sp_all_playlists(client: sp.Spotify) -> dict:
         offset += 50
     return out
 
+def _sp_playlist_index(client: sp.Spotify) -> list:
+    """Every playlist the user follows, in Spotify's order: [{name, id, owner, description}]."""
+    out, offset = [], 0
+    while True:
+        page = _sp_call(client.current_user_playlists, limit=50, offset=offset)
+        for p in (page.get("items") or []):
+            if p and p.get("id"):
+                out.append({"name": p.get("name") or "", "id": p["id"],
+                            "owner": (p.get("owner") or {}).get("id"),
+                            "description": p.get("description") or ""})
+        if not page.get("next"):
+            break
+        offset += 50
+    return out
+
+
+# ── Spotify tag lists: plan (pure) + apply ─────────────────────────────────────
+TAG_LIST_DESC = ('STACKS tag list for the Rekordbox tag "{tag}". Rename tags in STACKS: '
+                 'it renames this list to match.')
+OLD_TAG_LIST_DESC_MARK = "Do not rename"     # v1 description; renaming is supported now
+
+
+def plan_tag_lists(specs, links, playlists, me=None) -> list:
+    """What Cell 1 does per tag list, without touching Spotify.
+    specs: [{tag_id, rb_name, sp_name}] wanted lists; links: tag_links data;
+    playlists: _sp_playlist_index() result; me: the user's Spotify id.
+    Returns one item per spec: {tag_id, rb_name, sp_name, id, action, old, linked_name,
+    fix_desc, note} with action
+      "ok"      linked list already carries the wanted name
+      "adopt"   not linked (or its list is gone) but a list with the wanted name exists
+      "rename"  linked list carries another name -> rename it by ID (config wins)
+      "foreign" linked/adopted list isn't the user's, so it can't be renamed: read as is
+      "create"  nothing found -> create it
+    Linked IDs are resolved before any name is adopted, so after swapping two tag names
+    each tag keeps its own list (both get renamed) instead of grabbing the other's."""
+    by_id, by_name = {}, {}
+    for p in playlists or ():
+        by_id.setdefault(p["id"], p)
+        by_name.setdefault(p["name"], p)         # first = Spotify's order (newest usually)
+    tl = (links or {}).get("tags") or {}
+    items, taken = [], set()
+    for s in specs:
+        ent = tl.get(s["tag_id"]) or {}
+        it = {"tag_id": s["tag_id"], "rb_name": s.get("rb_name"), "sp_name": s["sp_name"],
+              "id": None, "action": "create", "old": None,
+              "linked_id": ent.get("sp_playlist_id"), "linked_name": ent.get("sp_name"),
+              "fix_desc": False, "note": None, "_p": None}
+        p = by_id.get(it["linked_id"]) if it["linked_id"] else None
+        if p is not None and p["id"] not in taken:
+            it["_p"] = p
+            taken.add(p["id"])
+        elif it["linked_id"]:
+            it["note"] = "link_lost"             # unfollowed/deleted in Spotify
+        items.append(it)
+    for it in items:                             # 2nd pass: adopt by name
+        if it["_p"] is None:
+            # A tag renamed in the editor before its list was ever linked: the links
+            # remember the old name (app.py records it), so find the list by that name
+            # first -- it is then renamed, not re-created empty.
+            q = by_name.get(it["linked_name"]) if (it["linked_name"] and not it["linked_id"]) else None
+            if q is None or q["id"] in taken:
+                q = by_name.get(it["sp_name"])
+            if q is not None and q["id"] not in taken:
+                it["_p"] = q
+                taken.add(q["id"])
+    for it in items:
+        p = it.pop("_p")
+        if p is None:
+            continue
+        owned = me is None or p.get("owner") in (None, me)
+        it["id"] = p["id"]
+        if p["name"] == it["sp_name"]:
+            it["action"] = "ok" if it["linked_id"] == p["id"] else "adopt"
+        else:
+            it["old"] = p["name"]
+            it["action"] = "rename" if owned else "foreign"
+        it["fix_desc"] = owned and OLD_TAG_LIST_DESC_MARK in (p.get("description") or "")
+    return items
+
+
+def apply_tag_lists(client, items, user_id, call=None) -> dict:
+    """Carry out plan_tag_lists() items on Spotify: create, rename (by ID, via
+    playlist_change_details), replace the old "Do not rename" description. Never deletes
+    or unfollows. Sets it["final_name"] (the list's name on Spotify now) and it["id"].
+    Returns {"created": [names], "renamed": [(old, new)], "failed": [(name, error)]}."""
+    call = call or _sp_call
+    res = {"created": [], "renamed": [], "failed": []}
+    for it in items:
+        want = it["sp_name"]
+        desc = TAG_LIST_DESC.format(tag=it.get("rb_name") or want)
+        it["final_name"] = (it.get("old") or want) if it["id"] else None
+        try:
+            if it["action"] == "create":
+                new_pl = call(client.user_playlist_create, user_id, want, public=False,
+                              description=desc)
+                it["id"], it["final_name"] = new_pl["id"], want
+                res["created"].append(want)
+            elif it["action"] == "rename":
+                kw = {"name": want}
+                if it["fix_desc"]:
+                    kw["description"] = desc
+                call(client.playlist_change_details, it["id"], **kw)
+                it["final_name"] = want
+                res["renamed"].append((it["old"], want))
+            elif it["fix_desc"]:
+                call(client.playlist_change_details, it["id"], description=desc)
+        except Exception as e:                   # one list failing must not stop the run
+            res["failed"].append((want, str(e)[:200]))
+            logging.warning(f"Spotify tag list '{want}' ({it['action']}) failed: {e}")
+    return res
+
+
+def record_tag_list_links(links: dict, items) -> bool:
+    """Store each resolved list's Spotify ID and current name in the links (in place).
+    True when anything changed."""
+    changed = False
+    for it in items:
+        if not it.get("id"):
+            continue
+        ent = tag_links.tag_entry(links, it["tag_id"])
+        name = it.get("final_name") or it["sp_name"]
+        if ent.get("sp_playlist_id") != it["id"]:
+            # A list created now, or linked for the first time / after a lost link, hasn't
+            # been through a tag sync: pipeline_03 must not read its (possibly empty)
+            # contents as "the user removed these tracks" -- RB fills it first.
+            ent["sp_synced"] = False
+        if ent.get("sp_playlist_id") != it["id"] or ent.get("sp_name") != name:
+            ent["sp_playlist_id"], ent["sp_name"] = it["id"], name
+            changed = True
+    return changed
+
+
+def tag_list_ledger_map(items) -> dict:
+    """{old Spotify list name: new} for the ledger's spotify_playlists, for every list
+    that now carries its wanted name under another name than before (renamed here, or
+    renamed by hand in Spotify / adopted after the tag was renamed)."""
+    m = {}
+    for it in items:
+        if not it.get("id") or (it.get("final_name") or it["sp_name"]) != it["sp_name"]:
+            continue
+        for old in (it.get("old"), it.get("linked_name")):
+            if old and old != it["sp_name"]:
+                m[old] = it["sp_name"]
+    return m
+
+
+def is_tag_or_legacy_list(name: str, pid=None, tag_names=(), tag_ids=(), suffix=" [RB]") -> bool:
+    """Never offered as an extra playlist: a current tag list (by name or linked ID), or
+    a legacy "... [RB]" list that is no tag list any more (e.g. 'Favorite [RB]')."""
+    return (name in set(tag_names) or (pid is not None and pid in set(tag_ids))
+            or tag_links.is_legacy_sp_list(name, tag_names, suffix))
+
+
 def _sp_all_items(client: sp.Spotify, playlist_id: str) -> list:
     results = _sp_call(
         client.playlist_items, playlist_id,
@@ -693,7 +891,7 @@ def _remix_tag(s: str):
     return None
 
 # ══════════════════════════════════════════════════════════════════════════════
-#%% Cell 1: Ensure [RB] Spotify playlists exist
+#%% Cell 1: Spotify tag lists (create / rename, only when switched on)
 # ══════════════════════════════════════════════════════════════════════════════
 # ── Ledger backup ─────────────────────────────────────────────────────────────
 _ledger_backup_dir = NEW_ROOT / "backups"
@@ -708,32 +906,72 @@ if LEDGER.exists():
         _old.unlink()
         logging.info(f"Pruned old backup: {_old.name}")
 
-print("── Cell 1: Ensure [RB] playlists ──")
+print("── Cell 1: Spotify tag lists ──")
+progress(1, "Reading Spotify")
 
 client   = _sp_client()
 
 if _args.list_playlists:
     import json as _json, sys as _sys
     _all_pl = _sp_all_playlists(client)
-    print(_json.dumps([{"name": n, "id": i} for n, i in _all_pl.items()]))
+    print(_json.dumps([{"name": n, "id": i} for n, i in _all_pl.items()
+                       if not tag_links.is_legacy_sp_list(n, TAG_SP_NAMES, SP_SUFFIX)]))
     _sys.exit(0)
 
-_sp_user_id = _sp_call(client.current_user)["id"]   # authenticated user (was hardcoded)
-existing = _sp_all_playlists(client)
-created  = []
+# TAG_LISTS: (name the ledger records memberships under, Spotify ID) of every tag list
+# Cell 2 reads. The name is always the catalog's list name -- pipeline_03 maps it to the
+# RB tag -- even if a rename on Spotify failed this run (the link keeps the old name,
+# so the rename is retried next run).
+TAG_LISTS    = []
+TAG_LIST_IDS = set()
+if not TAG_LISTS_ON:
+    print("  Spotify tag lists are off (Settings) — not created or read.")
+    if _args.include_tag_lists is not None:
+        print("  (--include-tag-lists / --no-tag-lists ignored)")
+elif not TAG_LIST_SPECS:
+    print("  No tags have a Spotify list (Settings → Tags).")
+else:
+    _sp_user_id = _sp_call(client.current_user)["id"]   # authenticated user
+    _tl_links   = tag_links.load_links(TAG_LINKS_FILE)
+    _tl_items   = plan_tag_lists(TAG_LIST_SPECS, _tl_links, _sp_playlist_index(client), _sp_user_id)
+    _tl_res     = apply_tag_lists(client, _tl_items, _sp_user_id)
 
-for pl_name in ALL_RB_PLAYLISTS:
-    if pl_name not in existing:
-        new_pl = _sp_call(
-            client.user_playlist_create,
-            _sp_user_id, pl_name, public=False,
-            description="Auto-managed by DJ pipeline. Do not rename.",
-        )
-        existing[pl_name] = new_pl["id"]
-        created.append(pl_name)
-        print(f"  [+] Created: {pl_name}")
+    for _n in _tl_res["created"]:
+        print(f"  [+] Created: {_n}")
+    for _o, _n in _tl_res["renamed"]:
+        print(f"  [~] Renamed: {_o}  →  {_n}")
+    for _it in _tl_items:
+        if _it["action"] == "foreign":
+            print(f"  !! '{_it['old']}' isn't your list, so it can't be renamed to '{_it['sp_name']}' — read as is")
+        elif _it["note"] == "link_lost" and _it["action"] != "rename":
+            print(f"  !! The list for '{_it['rb_name']}' is gone from your Spotify — "
+                  f"{'re-created' if _it['action'] == 'create' else 'using'} '{_it['sp_name']}'")
+    for _n, _e in _tl_res["failed"]:
+        print(f"  !! {_n}: Spotify refused ({_e})")
+    print(f"  Tag lists: {sum(1 for _i in _tl_items if _i['id'])}  "
+          f"Created: {len(_tl_res['created'])}  Renamed: {len(_tl_res['renamed'])}")
+    if _tl_res["created"]:
+        _folder = cfg.spotify.get("tag_folder") or "Rekordbox Tags"
+        print(f"\n  Note: drag the new lists into your '{_folder}' folder in Spotify — "
+              f"Spotify's API can't create or fill folders.\n")
 
-print(f"  Existing: {len(ALL_RB_PLAYLISTS) - len(created)}  Created: {len(created)}")
+    # Remember IDs + names, so the next tag rename renames the list (by ID).
+    if record_tag_list_links(_tl_links, _tl_items):
+        # (re-applied to a fresh read under the lock: the app may have saved meanwhile)
+        tag_links.update_links(TAG_LINKS_FILE, lambda cur: record_tag_list_links(cur, _tl_items))
+
+    # The ledger's spotify_playlists hold list names: follow the renames.
+    _tl_map = tag_list_ledger_map(_tl_items)
+    if _tl_map and LEDGER.exists():
+        _led = load_ledger()
+        _n_re = tag_links.remap_ledger_names(_led, {}, _tl_map)
+        if _n_re:
+            save_ledger(_led)
+            print(f"  Ledger: {_n_re} list memberships renamed")
+        del _led
+
+    TAG_LISTS    = [(_it["sp_name"], _it["id"]) for _it in _tl_items if _it["id"]]
+    TAG_LIST_IDS = {_pid for _, _pid in TAG_LISTS}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -755,10 +993,12 @@ def _norm_stem(s: str) -> str:
 
 slsk_stems = set()
 slsk_raw_stems = {}          # normalised stem -> the file's real stem (for version checks)
+slsk_paths     = {}          # normalised stem -> the file
 if SLSK_DIR.exists():
     for f in SLSK_DIR.rglob("*"):
         if f.suffix.lower() in AUDIO_EXTS:
             slsk_raw_stems.setdefault(_norm_stem(f.stem), f.stem)
+            slsk_paths.setdefault(_norm_stem(f.stem), f)
     slsk_stems = set(slsk_raw_stems)
 
 # Artist+title lookup for fuzzy matching
@@ -777,11 +1017,8 @@ ledger_at_list = [
 # print(f"  DEBUG: file size: {LEDGER.stat().st_size}")
 sp_tracks    = {}
 
-for pl_name in ALL_RB_PLAYLISTS:
-    pl_id = existing.get(pl_name)
-    if not pl_id:
-        print(f"  !! Playlist not found: {pl_name} — run Cell 1 first")
-        continue
+# Empty when the tag lists are off (READ_TAG_LISTS False): nothing below reads them.
+for pl_name, pl_id in TAG_LISTS:
     for item in _sp_all_items(client, pl_id):
         t = item.get("track")
         if not t or not t.get("name"):
@@ -857,6 +1094,7 @@ download_queue  = []
 already_present = 0
 ledger_updated  = 0
 sp_id_linked    = 0
+tag_list_skipped = 0
 _blacklist = _load_blacklist()
 
 for fn, meta in sp_tracks.items():
@@ -865,7 +1103,10 @@ for fn, meta in sp_tracks.items():
 
     # Layer 1: exact filename match or already in SLSK_DIR
     fn_stem      = _norm_stem(Path(fn).stem)
-    exact_match  = dst.exists() or norm_dst in ledger_paths or fn_stem in slsk_stems
+    # (A file in the Soulseek folder no longer counts as "present": Cell 3's pre-flight
+    # links or uses it. Counted here, a track whose file had been rejected or cached as
+    # a duplicate was never downloaded at all -- CucaRafa 'Reservado', 1-2 Dec.)
+    exact_match  = dst.exists() or norm_dst in ledger_paths
 
     # Layer 2: Spotify ID match
     spot_id      = meta.get("_spotify_id")
@@ -907,7 +1148,14 @@ for fn, meta in sp_tracks.items():
 
         # Check if file was flagged for redownload by pipeline_03
         match_path = _root(entry["path"]) if entry.get("path") and "\\" in entry.get("path","") else Path(entry.get("path", str(dst)))
-        if match_key in ledger_paths and not match_path.exists():
+        _act = tag_list_track_action(True, match_key in ledger_paths and not match_path.exists(),
+                                     QUEUE_TAG_LISTS)
+        if _act == "skip":
+            # --no-tag-lists: leave the entry (and its memberships) as they are
+            tag_list_skipped += 1
+            already_present -= 1
+            continue
+        if _act == "redownload":
             logging.info(f"Redownload queued (file missing from disk): {fn}")
             # Remove the ghost entry — file is gone, so the entry is stale (Problem 4)
             if match_key in ledger:
@@ -944,6 +1192,9 @@ for fn, meta in sp_tracks.items():
                 ledger_updated   += 1
         continue
 
+    if tag_list_track_action(False, False, QUEUE_TAG_LISTS) == "skip":
+        tag_list_skipped += 1
+        continue
     download_queue.append({**meta, "clean_fn": fn})
 
 if ledger_updated:
@@ -952,9 +1203,12 @@ if ledger_updated:
     if sp_id_linked:
         print(f"  Spotify ID linked:                {sp_id_linked} tracks")
 
-print(f"  Tracks in [RB] Spotify playlists: {len(sp_tracks)}")
-print(f"  Already present:                  {already_present}")
-print(f"  Queued for download:              {len(download_queue)}")
+if READ_TAG_LISTS:
+    print(f"  Tracks in the Spotify tag lists:  {len(sp_tracks)}")
+    print(f"  Already present:                  {already_present}")
+    print(f"  Queued for download:              {len(download_queue)}")
+    if tag_list_skipped:
+        print(f"  Not downloaded (--no-tag-lists):  {tag_list_skipped}")
 
 # ── download_queue.json — old RB tracks queued by pipeline_03 for HQ upgrade ──
 if DL_QUEUE_FILE.exists():
@@ -1000,15 +1254,20 @@ if DOWNLOAD_EXTRA_PLAYLISTS:
     print("── Cell 2b: Extra Playlist Selector ──\n")
 
     all_playlists = _sp_all_playlists(client)
+    # Tag lists come in via Cell 2 (or not at all); legacy "... [RB]" lists never.
     all_pl_list = [
         (name, pid) for name, pid in all_playlists.items()
-        if name not in ALL_RB_PLAYLISTS
+        if not is_tag_or_legacy_list(name, pid, TAG_SP_NAMES, TAG_LIST_IDS, SP_SUFFIX)
     ]
 
     if _args.playlist_names is not None:
         # Pre-selected from UI — skip interactive input()
         selected_playlists = [(name, pid) for name, pid in all_pl_list
                               if name in _args.playlist_names]
+        _offered = {name for name, _ in all_pl_list}
+        _not_extra = [n for n in _args.playlist_names if n in all_playlists and n not in _offered]
+        if _not_extra:
+            print(f"  Skipped (tag lists / old [RB] lists, not extra playlists): {', '.join(_not_extra)}")
         print(f"  Using {len(selected_playlists)} pre-selected playlist(s) from UI")
     else:
         # Interactive CLI selection (terminal fallback)
@@ -1319,34 +1578,16 @@ def _slskd_search(token: str, query: str) -> list:
         logging.warning(f"slskd fetch results failed for [{query}]: {e}")
         return []
 
-    # Flatten all files — audio only
+    # Audio files only (mp3 >= 320 / flac / wav -- slsk_match.parse_candidates)
     candidates = []
-    for resp in responses:
-        free_slot  = 1 if resp.get("hasFreeUploadSlot", False) else 0
-        queue_len  = resp.get("queueLength", 999)
-        for f in resp.get("files", []):
-            ext = f["filename"].split(".")[-1].lower()
-            if ext not in {"mp3", "flac", "wav"}:
-                continue
-            br = f.get("bitRate", 0) or 0
-            if ext == "mp3" and 0 < br < 320:
-                continue
-            # Problem 3: reject implausibly large files (mislabeled FLAC / compilations)
-            size_mb = (f.get("size", 0) or 0) / (1024 * 1024)
-            _, reject_mb = SIZE_LIMITS_MB.get(ext, (None, None))
-            if reject_mb and size_mb > reject_mb:
-                logging.info(f"slskd size reject: {f['filename']} ({size_mb:.0f}MB .{ext})")
-                continue
-            candidates.append({
-                "username":  resp["username"],
-                "filename":  f["filename"],
-                "size":      f.get("size", 0),
-                "bitrate":   f.get("bitRate", 0) or 0,
-                "length":    f.get("length", 0) or 0,
-                "ext":       ext,
-                "free_slot": free_slot,
-                "queue_len": queue_len,
-            })
+    for c in slsk_match.parse_candidates(responses):
+        # Problem 3: reject implausibly large files (mislabeled FLAC / compilations)
+        size_mb = (c["size"] or 0) / (1024 * 1024)
+        _, reject_mb = SIZE_LIMITS_MB.get(c["ext"], (None, None))
+        if reject_mb and size_mb > reject_mb:
+            logging.info(f"slskd size reject: {c['name']} ({size_mb:.0f}MB .{c['ext']})")
+            continue
+        candidates.append(c)
 
     if FREE_SLOT_ONLY:
         candidates = [c for c in candidates if c["free_slot"] > 0]
@@ -1361,84 +1602,48 @@ SLSK_PEER_MAX_STRIKES = 2
 # and then rejected on duration.
 SLSK_MAX_DUR_REJECTS  = 3
 
+# Peers that refused us ('File not shared', banned ...): skipped for the rest of the
+# track / run, and flagged for a week in db/slsk_peer_flags.json when they list files
+# they don't serve (slsk_match.PeerHealth). Shared with sp2slsk.
+SLSK_PEER_FLAGS = DB_DIR / "slsk_peer_flags.json"
+
+def _load_peer_flags() -> dict:
+    try:
+        with open(SLSK_PEER_FLAGS, encoding="utf-8-sig") as f:
+            d = json.load(f)
+        return {str(k): float(v) for k, v in d.items()} if isinstance(d, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+_peer_health = slsk_match.PeerHealth(_load_peer_flags(), now=time.time())
+
+def _save_peer_flags():
+    try:
+        atomic_write_json(SLSK_PEER_FLAGS, _peer_health.flagged)
+    except OSError as e:
+        logging.warning(f"could not save {SLSK_PEER_FLAGS.name}: {e}")
+
+
 def _try_soulseek(artist: str, title: str, dur_ms: int, skip_users: set = None) -> Path | tuple | None:
-    """
-    Try to download via slskd. Two-pass search:
-    1. Extended search — strict title match + 'extended' in filename
-    2. Regular search — normal title match, prefer non-radio-edit
-    Returns Path to downloaded file in SLSK_DIR, or None.
-    """
+    """Try to download via slskd. Short queries first (slsk_match.build_queries; the
+    next one only when a query gave no usable file), every result checked for the right
+    song, version and length (slsk_match.select), then MP3 320 > FLAC > WAV, free peers
+    first. Busy peers are left to YouTube now + the upgrade stage (sp2slsk).
+    Returns Path to the downloaded file in SLSK_DIR, ("QUEUED", ...) or None."""
     token = _slskd_token()
     if token is None:
         return None
 
-    dur_s = dur_ms / 1000
-
-    def _is_extended(fn: str) -> bool:
-        return "extended" in fn.lower()
-    
     _slsk_bl = _load_slsk_blacklist()
     _dur_rejects = {"n": 0}      # duration rejections after download, this search
+    _peer_health.new_track()
+    _flagged_before = len(_peer_health.flagged)
 
-    def _rank_and_filter(candidates, base_title, threshold, extended_only=False):
-        import re
-        # 'extended' used to be BOOSTED unconditionally, so every extended mix of a
-        # track whose Spotify version is the short one ranked first, was downloaded
-        # in full and then rejected on duration (17 tries for one track). It is a
-        # penalty now; when the wanted title itself says "extended" the word is
-        # part of `known` below and is neither boosted nor penalised.
-        BOOST = {'club': 10, 'remaster': 10, 'remastered': 10}
-        PENALTY = {'extended': -40, 'ext': -40, 'radio': -20, 'bootleg': -15, 'pn': -20}
-        results = []
-        for c in candidates:
-            if c["queue_len"] > SLSK_MAX_QUEUE and not c["free_slot"]:
-                continue
-            if skip_users and c["username"] in skip_users:
-                continue
-            # Peer's advertised length vs Spotify's: don't download what the
-            # duration gate will reject anyway (length is 0 when unknown).
-            if c["length"] and dur_ms and not _dur_ok(c["length"] * 1000, dur_ms):
-                logging.info(f"slskd length reject: {c['filename'].split(chr(92))[-1]} "
-                             f"({c['length']}s vs {dur_ms/1000:.0f}s)")
-                continue
-            # Check SLSK blacklist
-            if f"{c['username']}/{c['filename']}" in _slsk_bl:
-                logging.info(f"Skipping blacklisted SLSK file: {c['filename']} from {c['username']}")
-                continue
-            fn_stem = c["filename"].split("\\")[-1].rsplit(".", 1)[0]
-            if extended_only and not _is_extended(fn_stem):
-                continue
-            title_s = _title_score(artist, base_title, fn_stem)
-            if title_s < threshold:
-                continue
-            # A file that names another version (Remix / Extended / Dub ...) than the
-            # wanted Spotify title is a different song; same-length remixes would pass
-            # the duration gate and be filed under the plain title.
-            if _conflicting_version(base_title, fn_stem):
-                logging.info(f"slskd version reject: {fn_stem} (wanted '{base_title}')")
-                continue
-            total = title_s
-            # quality — MP3 320 preferred (CDJ-safe); FLAC fallback; WAV/AIFF last (huge)
-            br, ext = c["bitrate"], c["ext"]
-            if br == 320 and ext == "mp3":   total += 80
-            elif ext == "flac":              total += 10
-            elif ext in ("wav", "aiff"):     total += 5
-            # extra word scoring
-            fn_clean = fn_stem.lower().replace("_", " ")
-            known = set(re.split(r'[\s\-\.]+', (artist + ' ' + base_title).lower()))
-            all_words = set(re.split(r'[\s\-\.\(\)\[\]]+', fn_clean))
-            extra = {w for w in all_words - known if len(w) > 2 and not w.isdigit()}
-            for word in extra:
-                if word in BOOST:      total += BOOST[word]
-                elif word in PENALTY:  total += PENALTY[word]
-                else:                  total -= 15
-            # availability
-            if c["free_slot"]:   total += 30
-            else:                total -= 20
-            total -= (c["queue_len"] // 100) * 3
-            results.append((total, c))
-        results.sort(key=lambda x: x[0], reverse=True)
-        return results
+    def _skip(c) -> bool:
+        u = c["username"]
+        return (_peer_health.skip(u) or _peer_strikes[u] >= SLSK_PEER_MAX_STRIKES
+                or bool(skip_users and u in skip_users)
+                or f"{u}/{c['filename']}" in _slsk_bl)
 
     def _download(token, candidate) -> Path | str | None:
         username = candidate["username"]
@@ -1463,9 +1668,20 @@ def _try_soulseek(artist: str, title: str, dur_ms: int, skip_users: set = None) 
                 f"{SLSKD_URL}/api/v0/transfers/downloads/{username}",
                 json=[{"filename": filename, "size": size}],
                 headers=_slskd_headers(token),
-                timeout=10
+                # slskd answers only once it has reached the peer: 10 s sent 'What a
+                # Woman' to YouTube on 1 Dec while futronic was still being contacted
+                timeout=(5, 60)
             )
-            resp  = r.json()
+            try:
+                resp = r.json()
+            except ValueError:
+                resp = r.text
+            if not isinstance(resp, dict):
+                # slskd answers a refused enqueue (peer offline / unreachable) with a plain
+                # message, not the usual object: 'Failed to connect to user futronic'
+                logging.warning(f"slskd couldn't queue {fn_clean} from {username}: "
+                                f"{str(resp)[:160]} (HTTP {r.status_code}; peer offline?)")
+                return None
             items = (resp.get("enqueued") or []) + (resp.get("existing") or [])
             if not items:
                 logging.warning(f"slskd enqueue empty response for {fn_clean} from {username}")
@@ -1474,6 +1690,10 @@ def _try_soulseek(artist: str, title: str, dur_ms: int, skip_users: set = None) 
         except Exception as e:
             logging.warning(f"slskd enqueue failed for {fn_clean} from {username}: {e}")
             return None
+        try:
+            record_download(DB_DIR, fn_clean)    # never re-imported as a "new" track (Cell 3.5)
+        except OSError as e:
+            logging.warning(f"could not record the download of {fn_clean}: {e}")
 
         # Poll up to SLSK_DL_TIMEOUT seconds
         _last_place = None
@@ -1496,7 +1716,16 @@ def _try_soulseek(artist: str, title: str, dur_ms: int, skip_users: set = None) 
                                         logging.warning(f"slskd Succeeded but file not found: {fn_clean}")
                                         return None
                                     got = matches[0]
-                                    ok, reason, _facts = accept_file(got, dur_ms)
+                                    # Soulseek has its own length rule (slsk_match.file_fits): not
+                                    # shorter than Spotify, a LONGER form only with a clean name.
+                                    ok, reason, _facts = accept_file(got, None)
+                                    if not ok and dur_ms and "short" in str(reason).lower():
+                                        ok, reason, _facts = accept_file(got, dur_ms)   # a genuinely short track
+                                    if ok:
+                                        _fs = (_facts.get("duration_ms") or 0) / 1000
+                                        _fit, _why = slsk_match.file_fits(artist, title, got.stem, _fs, dur_ms)
+                                        if not _fit:
+                                            ok, reason = False, f"duration {_fs:.0f}s vs {dur_ms/1000:.0f}s ({_why})"
                                     if not ok:
                                         logging.warning(f"slskd rejected: {got.name} — {reason}")
                                         if "duration" in str(reason).lower():
@@ -1508,7 +1737,11 @@ def _try_soulseek(artist: str, title: str, dur_ms: int, skip_users: set = None) 
                                     logging.info(f"slskd downloaded + validated: {got.name} from {username}")
                                     return got
                                 elif any(s in state for s in ("Aborted", "Errored", "Rejected")):
-                                    logging.warning(f"slskd {state}: {fn_clean} from {username}")
+                                    why = f.get("exception") or ""
+                                    logging.warning(f"slskd {state}: {fn_clean} from {username}"
+                                                    + (f" ({why})" if why else ""))
+                                    if "Rejected" in state:
+                                        _peer_health.rejected(username, why, now=time.time())
                                     return None
                                 elif "Queued, Remotely" in state:
                                     place = f.get("placeInQueue", 0) or 0
@@ -1533,36 +1766,41 @@ def _try_soulseek(artist: str, title: str, dur_ms: int, skip_users: set = None) 
             logging.warning(f"slskd cancel failed: {_ce}")
         return None
 
-    # ── Pass 1: Extended search ────────────────────────────────────────────────
-    queued_entry = None
+    def _finish(result):
+        if len(_peer_health.flagged) != _flagged_before:
+            _save_peer_flags()
+        return result
 
-    # ── Single search ──────────────────────────────────────────────────────────
-    query = f"{artist} {title}"
-    logging.info(f"slskd search: [{query}]")
-    candidates = _slskd_search(token, query)
-    ranked = _rank_and_filter(candidates, title, SLSK_TITLE_THRESH)
-    for score, c in ranked:
-        if _peer_strikes[c["username"]] >= SLSK_PEER_MAX_STRIKES:
-            logging.info(f"slskd skipping {c['username']} ({_peer_strikes[c['username']]} timeouts this run)")
-            continue
-        if _dur_rejects["n"] >= SLSK_MAX_DUR_REJECTS:
-            logging.warning(f"slskd giving up on [{query}]: {_dur_rejects['n']} candidates rejected on duration")
-            break
-        logging.info(f"slskd trying '{c['filename'].split(chr(92))[-1]}' "
-                     f"(score={score:.0f}) from {c['username']}")
-        result = _download(token, c)
-        if result is None:
-            continue
-        if isinstance(result, tuple) and result[0] == "QUEUED":
-            queued_entry = queued_entry or result
-            break
-        return result  # Path — success
+    best_busy = None
+    for query in slsk_match.build_queries(artist, title):
+        logging.info(f"slskd search: [{query}]")
+        candidates = _slskd_search(token, query)
+        usable, funnel, busy = slsk_match.select(artist, title, candidates, dur_ms,
+                                                 max_queue=SLSK_MAX_QUEUE, skip=_skip)
+        logging.info(f"slskd [{query}]: " + slsk_match.funnel_text(
+            len(candidates), len({c['username'] for c in candidates}), funnel, len(usable)))
+        best_busy = best_busy or busy
+        for c in usable:
+            if _skip(c):                      # refused us earlier in this loop
+                continue
+            if _dur_rejects["n"] >= SLSK_MAX_DUR_REJECTS:
+                logging.warning(f"slskd giving up on [{query}]: {_dur_rejects['n']} candidates rejected on duration")
+                return _finish(None)
+            q_txt = "" if c["free_slot"] else f" (queue {c['queue_len']})"
+            logging.info(f"slskd trying '{c['name']}' ({slsk_match.describe(c, dur_ms, title)}) "
+                         f"from {c['username']}{q_txt}")
+            result = _download(token, c)
+            if result is None:
+                continue
+            return _finish(result)            # Path (success) or ("QUEUED", ...)
+        if usable:
+            break                             # found the song but every copy failed: stop here
 
-    if queued_entry:
-        return queued_entry
-
-    logging.warning(f"slskd no results for [{query}]")
-    return None
+    if best_busy:
+        logging.info(f"slskd: '{artist} - {title}' is only on busy peers (best: {best_busy['username']}, "
+                     f"queue {best_busy['queue_len']}) — YouTube now; the yt-dlp → Soulseek upgrade can get it")
+    logging.warning(f"slskd no results for [{artist} {title}]")
+    return _finish(None)
 
 # ── Pre-run TMP cleanup ───────────────────────────────────────────────────────
 cleaned = sum(1 for f in TMP_DIR.glob("tmp_*") if not f.unlink())  # unlink returns None
@@ -1677,6 +1915,58 @@ remaining_queue = [t for t in download_queue
 if done_fns:
     print(f"  Resuming — {len(done_fns)} already processed, {len(remaining_queue)} remaining")
 
+try:
+    seed_downloads(DB_DIR, LOG_DIR)          # first run: STACKS' own downloads from its logs
+except OSError as e:
+    logging.warning(f"could not build {DB_DIR / 'slsk_downloads.json'}: {e}")
+
+_held_by_src  = {_norm(v["slsk_file"]): k for k, v in ledger.items() if v.get("slsk_file")}
+_slsk_refused = {n for n, why in upgrade_stage_files(DB_DIR).items()}   # holds + rejected files
+
+
+def _slsk_folder_file(track: dict) -> tuple:
+    """A file for this track already sits in the Soulseek folder. It used to be a blind
+    "already have": a file that had been rejected, or cached as a duplicate of another
+    track, kept the track out of the library for good (CucaRafa, DJ B 'Be Free', 1-2 Dec).
+    ('linked', file, key)  a library entry holds this very file: give it this track's
+                           Spotify identity (The Bug 'Alien Virus', imported raw);
+    ('use', file, None)    the file passes the Soulseek checks: Cell 4 files it;
+    ('none', None, None)   search as usual."""
+    fn, artist, title, dur_ms = track["clean_fn"], track["artist"], track["title"], track["duration_ms"]
+    fs = _norm_stem(Path(fn).stem)
+    cands = [fs] if fs in slsk_stems else []
+    cands += [s for s in slsk_stems if s != fs and fuzz.ratio(fs, s) >= 88]
+    for s in cands:
+        f, raw = slsk_paths.get(s), slsk_raw_stems.get(s, "")
+        if not f or not f.exists():
+            continue
+        if not _same_version(title, raw) or not _same_song_words(*_parse_stem(raw), artist, title):
+            continue                         # a similar name, another song or version
+        key = _held_by_src.get(_norm(f))
+        if key and key in ledger:
+            le = ledger[key]
+            sid = track.get("_spotify_id")
+            if not le.get("_spotify_id") and sid:
+                le["_spotify_id"] = sid
+                if not le.get("artist") or str(le.get("artist")).lower() == "unknown" or not le.get("title"):
+                    le["artist"], le["title"] = artist, title
+                le["spotify_playlists"] = list(dict.fromkeys(
+                    (le.get("spotify_playlists") or []) + (track.get("playlists") or [])))
+                save_ledger(ledger)
+            return "linked", f, key
+        if f.name.lower() in _slsk_refused:
+            continue
+        if not slsk_match.soulseek_version_ok(artist, title, f.stem)[0]:
+            continue
+        ok, _why, facts = accept_file(f, None)
+        if not ok:
+            continue
+        if dur_ms and facts.get("duration_ms") and not slsk_match.file_fits(
+                artist, title, f.stem, facts["duration_ms"] / 1000, dur_ms)[0]:
+            continue
+        return "use", f, None
+    return "none", None, None
+
 print(f"\n── Cell 3: Acquire {len(remaining_queue)} tracks ──\n")
 total = len(remaining_queue) + len(done_fns)
 _ledger_norm_keys = {_norm(k) for k in ledger}
@@ -1687,6 +1977,7 @@ for i, track in enumerate(remaining_queue[:DEBUG_LIMIT] if DEBUG_LIMIT else rema
     dur_ms        = track["duration_ms"]
     fn            = track["clean_fn"]
     pfx           = f"  [{i:>3}/{total}]  {artist} – {title}"
+    progress(3 + 72 * (i - 1) / max(1, total), f"Downloading {i}/{total}")
 
     src_path        = None
     source          = None
@@ -1703,15 +1994,10 @@ for i, track in enumerate(remaining_queue[:DEBUG_LIMIT] if DEBUG_LIMIT else rema
         print(f"{pfx}  →  already have (in library)")
         already_present += 1
         continue
-    _fn_stem = _norm_stem(Path(fn).stem)
-    # Near-identical stem counts as "already downloaded" only if it is the same
-    # *version* -- a 30-char title plus "Remix" is still 90% similar to the plain one.
-    if _fn_stem in slsk_stems or any(
-        fuzz.ratio(_fn_stem, s) >= 88 and _same_version(title, slsk_raw_stems.get(s, ""))
-        for s in slsk_stems
-    ):
-        logging.info(f"Pre-flight skip (in SLSK_DIR): {fn}")
-        print(f"{pfx}  →  already have (in Soulseek folder)")
+    _slsk_act, _slsk_f, _slsk_key = _slsk_folder_file(track)
+    if _slsk_act == "linked":
+        logging.info(f"Pre-flight: {fn} is {_slsk_key} (same Soulseek file) -- linked to Spotify")
+        print(f"{pfx}  →  already have ({Path(_slsk_key).name}, now linked to this track)")
         already_present += 1
         continue
     # Spotify-ID / fuzzy-title+duration dedup against the ledger
@@ -1721,9 +2007,14 @@ for i, track in enumerate(remaining_queue[:DEBUG_LIMIT] if DEBUG_LIMIT else rema
         print(f"{pfx}  →  already have ({Path(_have).name})")
         already_present += 1
         continue
+    if _slsk_act == "use":
+        # the right file is already in the Soulseek folder: Cell 4 files it under this name
+        src_path, source = _slsk_f, "soulseek"
+        logging.info(f"Pre-flight: using {_slsk_f.name} from the Soulseek folder for {fn}")
+        print(f"{pfx}  →  in the Soulseek folder ✓  ({_slsk_f.name})")
 
     # 1. Soulseek (slskd API)
-    if not YTDLP_ONLY:
+    if not YTDLP_ONLY and not src_path:
         print(f"{pfx}  →  slskd...", end="", flush=True)
         slsk_result = _try_soulseek(artist, title, dur_ms)
         if isinstance(slsk_result, Path):
@@ -1806,6 +2097,7 @@ print(f"\n  Acquired: {len(acquired)}  |  Failed: {len(failed)}")
 #%% Cell 3.1: Resolve pending slsk_queue entries
 # ══════════════════════════════════════════════════════════════════════════════
 print("\n── Cell 3.1: Resolve slsk queue ──\n")
+progress(75, "Checking queued downloads")
 slsk_queue = load_slsk_queue()
 _ledger_31      = load_ledger()
 _ledger_31_keys = {_norm(k) for k in _ledger_31}
@@ -2001,14 +2293,137 @@ print(f"  Resolved: {len(resolved)}  |  Still queued: {len(still_queued)}")
 #%% Cell 3.5: Direct copy of unmatched manual tracks
 # ══════════════════════════════════════════════════════════════════════════════
 print("\n── Cell 3.5: Source-folder imports (manual / bandcamp / beatport …) ──\n")
-src_copied = src_binned = 0
+src_copied = src_binned = src_upgraded = 0
 _fp_index = {v["fingerprint"]: k for k, v in ledger.items() if v.get("fingerprint")}
 _audio_norm_prefix = _norm(str(NEW_AUDIO)) + "/"
-_audio_stem_idx = {
-    Path(k).stem.lower(): k
-    for k in ledger
-    if _norm(k).startswith(_audio_norm_prefix)
-}
+# Spelling-independent name -> ledger key: 'raxon-flow motion' and 'Raxon - Flow
+# Motion' are one song (the exact lower-case stem let both in, 17 Oct).
+_audio_stem_idx = defaultdict(list)
+for _k in ledger:
+    if _norm(_k).startswith(_audio_norm_prefix):
+        _audio_stem_idx[_name_key(Path(_k).stem)].append(_k)
+
+# Source files already found to be in the library (or a duplicate of a library
+# file): not checked or logged again while the file and the rules stay the same.
+SRC_SEEN_FILE     = DB_DIR / "src_import_seen.json"
+SRC_RULES_VERSION = 3            # bump when the matching/dedup rules change (3: target fingerprint)
+try:
+    _src_seen = json.loads(SRC_SEEN_FILE.read_text(encoding="utf-8")) if SRC_SEEN_FILE.exists() else {}
+except (OSError, ValueError):
+    _src_seen = {}
+if _src_seen.get("_rules") != SRC_RULES_VERSION:
+    _src_seen = {"_rules": SRC_RULES_VERSION}
+_src_stats = defaultdict(int)
+
+
+def _src_sig(f: Path) -> str:
+    st = f.stat()
+    return f"{st.st_size}:{int(st.st_mtime)}"
+
+
+def _src_remember(f: Path, key: str, why: str) -> None:
+    _src_seen[str(f)] = {"sig": _src_sig(f), "key": key, "why": why,
+                         "fp": (ledger.get(key) or {}).get("fingerprint")}
+
+
+def _src_known(f: Path) -> bool:
+    """Seen before with the same size/mtime, and the library file it matched is still
+    there as a final (non-upgradeable) copy with the same audio as then."""
+    s = _src_seen.get(str(f))
+    if not isinstance(s, dict) or s.get("sig") != _src_sig(f):
+        return False
+    le = ledger.get(s.get("key") or "")
+    return (cache_still_valid(s, le) and to_path(le.get("path") or s["key"]).exists()
+            and not SOURCE_DIRS.get(le.get("source", ""), (None, False))[1])
+
+
+def _same_audio_in_library(f: Path, dur_ms, stem_keys) -> str | None:
+    """Ledger key of a library file with the same name key and length whose raw
+    fingerprint matches: the same song in another format (mp3 vs flac), which the
+    exact fingerprint string can't see."""
+    for k in stem_keys:
+        le = ledger.get(k) or {}
+        lp = to_path(le.get("path") or k)
+        ld = le.get("duration_ms") or 0
+        if dur_ms and ld and not _dur_ok(dur_ms, ld):
+            continue
+        if lp.exists() and _same_audio(f, lp):
+            return k
+    return None
+
+
+_sp_meta_by_id = None
+
+
+def _sp_dur_ms(entry: dict) -> float:
+    """Spotify's length of a ledger track (db/sp_metadata.json), else the ledger's own
+    duration_ms -- which is the length of the FILE we hold (the YouTube copy, or for a
+    relabelled wrong song, the wrong song's length)."""
+    global _sp_meta_by_id
+    if _sp_meta_by_id is None:
+        try:
+            _sp_meta_by_id = (json.loads((DB_DIR / "sp_metadata.json").read_text(encoding="utf-8-sig"))
+                              .get("by_id") or {})
+        except (OSError, ValueError):
+            _sp_meta_by_id = {}
+    sid = entry.get("_spotify_id") or entry.get("spotify_track_id")
+    m = _sp_meta_by_id.get(sid) if sid else None
+    return (m or {}).get("duration_ms") or entry.get("duration_ms") or 0
+
+
+def _upgrade_from_source(sname: str, f: Path, key: str) -> bool:
+    """A source-folder file for a track we hold only as a YouTube download: swap it
+    in (same name, new extension; old file to bin/, music.db rows follow)."""
+    le = ledger[key]
+    old = to_path(le.get("path") or key)
+    if not _norm(key).startswith(_audio_norm_prefix) or not old.exists():
+        return False
+    if not _folder_match_ok(le.get("artist", ""), le.get("title", ""), f.stem):
+        return False                         # other version / name doesn't fit: leave it
+    # Both ways: 'Rider On The Storm' contains 'Storm' but is not 'Storm - Storm' (1 Dec)
+    if not _same_song_words(*_parse_stem(f.stem), le.get("artist", ""), le.get("title", "")):
+        logging.info(f"[{sname}] {f.name}: not the same song as '{old.name}' -- not swapped")
+        return False
+    if not slsk_match.soulseek_version_ok(le.get("artist", ""), le.get("title", ""), f.stem)[0]:
+        return False
+    ok, why, facts = accept_file(f, None)
+    if not ok:
+        return False
+    ref = _sp_dur_ms(le)
+    if ref and facts.get("duration_ms") and not slsk_match.file_fits(
+            le.get("artist", ""), le.get("title", ""), f.stem, facts["duration_ms"] / 1000, ref)[0]:
+        logging.info(f"[{sname}] {f.name}: shorter than Spotify's version, or a whole mix -- not swapped")
+        return False
+    new = old.with_suffix(f.suffix.lower())
+    BIN_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(old), str(BIN_DIR / old.name))
+    shutil.copy2(str(f), str(new))
+    try:
+        import sqlite3
+        if Path(cfg.paths.music_db).exists():
+            con = sqlite3.connect(str(cfg.paths.music_db))
+            try:
+                with con:
+                    from dj_paths import db_relink_track
+                    db_relink_track(con, old, new)
+            finally:
+                con.close()
+    except Exception as e:                   # noqa: BLE001 -- embed re-registers the file anyway
+        logging.warning(f"music.db relink failed for {old.name}: {e}")
+    nkey = _norm(new)
+    entry = ledger.pop(key)
+    entry.update({"path": str(new), "path_win": to_win(new),
+                  "source": sname, "original_source": entry.get("source", "ytdlp"),
+                  "upgraded_at": datetime.now().isoformat(), "slsk_file": str(f)})
+    entry.update({k: v for k, v in facts.items() if k in ("duration_ms", "size_bytes", "fingerprint")})
+    ledger[nkey] = entry
+    ledger_paths.discard(key)
+    ledger_paths.add(nkey)
+    if entry.get("fingerprint"):
+        _fp_index[entry["fingerprint"]] = nkey
+    print(f"  ↑  [{sname}] {f.name}  →  replaces the YouTube copy of '{old.name}'")
+    logging.info(f"[{sname}] upgraded {old.name} -> {new.name} from {f.name}")
+    return True
 
 # Flatten (source_name, file) across every non-download source folder.
 _sweep_map = SWEEP_SOURCES if SWEEP_ONLY else ACQUIRE_SOURCES
@@ -2022,13 +2437,29 @@ _src_files = [(_sname, f)
 # Spotify track pointing at a binned file (-> "M3U8 missing").
 _claimed_src = {str(Path(a["src_path"])) for a in acquired if a.get("src_path")}
 
-# Identity pool: the [RB] tracks plus the extra-playlist tracks queued in Cell 2b.
+# Identity pool: the tag-list tracks plus the extra-playlist tracks queued in Cell 2b.
 _guess_pool = list(sp_tracks.values())
 _pool_ids   = {t.get("_spotify_id") for t in _guess_pool if t.get("_spotify_id")}
 _guess_pool += [t for t in download_queue if not t.get("_spotify_id") or t["_spotify_id"] not in _pool_ids]
 
-for _sname, f in _src_files:
+_upgrade_owned = upgrade_stage_files(DB_DIR)
+_stacks_dl     = stacks_downloads(DB_DIR)
+_held_src      = {_norm(v["slsk_file"]) for v in ledger.values() if v.get("slsk_file")}
+
+for _j, (_sname, f) in enumerate(_src_files):
+    progress(76 + 9 * _j / max(1, len(_src_files)), "Checking your source folders")
     if str(f) in _claimed_src:
+        continue
+    if _sname == "soulseek" and f.name.lower() in _upgrade_owned:
+        # the upgrade stage's: a queued download it swaps in itself, or a file it rejected
+        # (1 Dec: four of each kind were imported here as "Unknown - ..." tracks)
+        _src_stats["upgrade_" + _upgrade_owned[f.name.lower()]] += 1
+        continue
+    try:
+        if _src_known(f):
+            _src_stats["known"] += 1
+            continue
+    except OSError:
         continue
     # Match against known Spotify tracks first so we can use the canonical filename
     best_meta, best_score = _guess_sp_track(f.stem, _guess_pool)
@@ -2039,14 +2470,19 @@ for _sname, f in _src_files:
                 "playlists": best_meta.get("playlists", []),
                 "_spotify_id": best_meta.get("_spotify_id")}
     else:
-        parts = re.sub(r"^\d+[\s\-_.]+", "", f.stem).split(" - ", 1)
-        artist, title = (parts[0].strip(), parts[1].strip()) if len(parts) == 2 else ("Unknown", f.stem)
+        artist, title = _parse_stem(f.stem)
         meta = {"artist": artist, "title": title, "playlists": [], "_spotify_id": None}
 
     # Spotify ID / fuzzy-title dedup against ledger (same gate as Cell 3)
     _ah = already_have(meta, ledger, _dedup_idx)
     if _ah:
-        logging.info(f"[{_sname}] {f.name} → skipped (already_have → {_ah})")
+        _ah_src = ledger.get(_ah, {}).get("source", "")
+        if SOURCE_DIRS.get(_ah_src, (None, False))[1] and _upgrade_from_source(_sname, f, _ah):
+            src_upgraded += 1
+            continue
+        logging.debug(f"[{_sname}] {f.name} → skipped (already_have → {_ah})")
+        _src_stats["already"] += 1
+        _src_remember(f, _ah, "already_have")
         continue
 
     # SAME filename convention as Cell 4 — this is what kills the dupe path
@@ -2055,13 +2491,16 @@ for _sname, f in _src_files:
     dst      = NEW_AUDIO / cfn
     norm_dst = _norm(dst)
 
-    # Cross-format dup guard: same stem already in audio/ under a different extension
-    _stem_conflict = _audio_stem_idx.get(dst.stem.lower())
-    if _stem_conflict and _stem_conflict != norm_dst:
-        _cf_src = ledger.get(_stem_conflict, {}).get("source", "")
-        if not SOURCE_DIRS.get(_cf_src, (None, False))[1]:
-            logging.info(f"[{_sname}] {f.name} → skipped (same title in audio/ as {Path(ledger.get(_stem_conflict, {}).get('path', '')).suffix})")
-            continue
+    # Same song already in audio/ under another spelling or extension
+    _stem_keys = [k for k in (_audio_stem_idx.get(_name_key(dst.stem), [])
+                              + _audio_stem_idx.get(_name_key(f.stem), [])) if k != norm_dst]
+    _stem_conflict = next((k for k in _stem_keys
+                           if not SOURCE_DIRS.get(ledger.get(k, {}).get("source", ""), (None, False))[1]), None)
+    if _stem_conflict:
+        logging.debug(f"[{_sname}] {f.name} → skipped (same name in audio/: {Path(ledger.get(_stem_conflict, {}).get('path', '')).name})")
+        _src_stats["already"] += 1
+        _src_remember(f, _stem_conflict, "same_name")
+        continue
 
     # Idempotent quality logic: skip if we already hold a final (non-upgradeable)
     # source; replace only an upgradeable source (ytdlp) with this HQ import.
@@ -2070,6 +2509,13 @@ for _sname, f in _src_files:
     if existing_source and not existing_upg:
         continue
     if not existing_upg and dst.exists():
+        continue
+
+    if _sname == "soulseek" and f.name.lower() in _stacks_dl and _norm(f) not in _held_src:
+        # Not in the library, and STACKS fetched it for a track itself and didn't keep it
+        # (rejected, a duplicate, reverted as the wrong song): not a new track. Files YOU
+        # fetch by hand in slskd still come in. (1-2 Dec: Rick Springfield, a DJ Jeff mashup)
+        _src_stats["stacks_dl"] += 1
         continue
 
     # ── Validation gate FIRST — duration is a guideline, not a gate here ─────
@@ -2095,16 +2541,22 @@ for _sname, f in _src_files:
     # ── Content dedup (fingerprint + duration; shared intro is not a dup) ──────
     fp = facts.get("fingerprint")
     _dup_key = _fp_index.get(fp) if fp else None
+    if not _dup_key and _stem_keys:
+        # same name, other format/encode: the exact fingerprint differs, the raw one doesn't
+        _dup_key = _same_audio_in_library(f, facts.get("duration_ms"), _stem_keys)
     if _dup_key and _dup_key != norm_dst:
         _new_dur = facts.get("duration_ms")
         _ex_dur  = ledger.get(_dup_key, {}).get("duration_ms", 0)
         if not (_new_dur and _ex_dur) or _dur_ok(_new_dur, _ex_dur):
             _lib = ledger[_dup_key]
+            _src_remember(f, _dup_key, "same_audio")
             print(f"  ⧉  [{_sname}] {f.name}  →  dup of '{Path(_lib['path']).name}', skipped")
             # Same audio but unrelated names = the LIBRARY file is mis-named (an earlier
             # title-matching bug filed raw files under the wrong Spotify track). Say so:
             # the dup check is right, the library entry is what needs a human look.
-            if not _folder_match_ok(_lib.get("artist", ""), _lib.get("title", ""), f.stem, check_version=False):
+            # (folder_match_ok read 'Extended Mix' as title words: 'Hitty - House FM.mp3' was
+            # flagged against 'Hitty - House FM - Extended Mix'.)
+            if not _title_in_name(_lib.get("title", "") or Path(_lib["path"]).stem, f.stem):
                 print(f"       ⚠  names differ — '{Path(_lib['path']).name}' may be mislabelled")
                 logging.warning(f"Name mismatch: '{f.name}' has the same audio as '{Path(_lib['path']).name}'")
                 try:
@@ -2120,15 +2572,25 @@ for _sname, f in _src_files:
     ledger[norm_dst] = make_entry(dst, meta, _sname, _sname, facts)
     if fp:
         _fp_index[fp] = norm_dst
-    _audio_stem_idx[dst.stem.lower()] = norm_dst
+    _audio_stem_idx[_name_key(dst.stem)].append(norm_dst)
     ledger_paths.add(norm_dst)
     src_copied += 1
     tag = f"matched '{artist} - {title}' ({best_score:.0f}%)" if best_meta else "no Spotify match"
     print(f"  ✓  [{_sname}] {cfn}  →  {tag}")
 
-if src_copied or src_binned:
+if src_copied or src_binned or src_upgraded:
     save_ledger(ledger)
-print(f"  Source imports copied: {src_copied}  |  binned: {src_binned}", flush=True)
+try:
+    atomic_write_json(SRC_SEEN_FILE, _src_seen)
+except OSError as e:
+    logging.warning(f"Couldn't save {SRC_SEEN_FILE.name}: {e}")
+_n_lib = _src_stats["known"] + _src_stats["already"]
+print(f"  Source folders: {len(_src_files)} files — {_n_lib} already in the library, "
+      f"{src_copied} imported, {src_upgraded} replaced a YouTube copy, {src_binned} binned", flush=True)
+if _src_stats["upgrade_hold"] or _src_stats["upgrade_rejected"] or _src_stats["stacks_dl"]:
+    print(f"  Left alone: {_src_stats['upgrade_hold']} waiting for the yt-dlp → Soulseek stage, "
+          f"{_src_stats['upgrade_rejected']} rejected as the wrong file/version, "
+          f"{_src_stats['stacks_dl']} downloaded by STACKS for a track and not used", flush=True)
 
 # ══════════════════════════════════════════════════════════════════════════════
 #%% Cell 4: Validate, copy to new library, write ledger entries
@@ -2157,7 +2619,8 @@ def _bin(src: Path, fn: str, why: str):
     logging.warning(f"Binned '{fn}': {why}")
     moved_bin += 1
 
-for item in acquired:
+for _k, item in enumerate(acquired):
+    progress(85 + 12 * _k / max(1, len(acquired)), "Filing new tracks")
     fn              = item["fn"]
     source          = item["source"]
     src_path        = Path(item["src_path"])
@@ -2179,7 +2642,21 @@ for item in acquired:
         continue
 
     # ── Universal validation gate ─────────────────────────────────────────────
-    ok, reason, facts = accept_file(src_path, dur_ms)
+    if source == "soulseek":
+        # Same length rule as Cell 3 chose the file by (slsk_match.file_fits): the LONGER
+        # form is wanted. The +/-tolerance gate binned 'Keep Rocking (Casa Moda Mix)' 5:22
+        # for a 3:24 Spotify edit right after Cell 3 picked it as the long version (1 Dec).
+        ok, reason, facts = accept_file(src_path, None)
+        if not ok and dur_ms and "short" in str(reason).lower():
+            ok, reason, facts = accept_file(src_path, dur_ms)      # a genuinely short track
+        if ok and dur_ms and facts.get("duration_ms"):
+            _fit, _why = slsk_match.file_fits(meta["artist"], meta["title"], src_path.stem,
+                                              facts["duration_ms"] / 1000, dur_ms)
+            if not _fit:
+                ok, reason = False, (f"duration {facts['duration_ms'] / 1000:.0f}s vs Spotify "
+                                     f"{dur_ms / 1000:.0f}s ({_why})")
+    else:
+        ok, reason, facts = accept_file(src_path, dur_ms)
     if not ok:
         print(f"  !! {fn}  ({reason})  → retrying yt-dlp...", end="", flush=True)
         logging.warning(f"Gate fail '{fn}' from '{source}': {reason}")
@@ -2205,6 +2682,21 @@ for item in acquired:
     # vs Extended mix) is NOT a duplicate and must be kept.
     fp = facts.get("fingerprint")
     _dup_key = seen_fp.get(fp) if fp else None
+    if not _dup_key:
+        # Same song under another spelling/format (mp3 vs flac): raw fingerprint check
+        # against library files with the same name key only, so it stays cheap.
+        _nk = {_name_key(Path(fn).stem), _name_key(src_path.stem)}
+        _cands = [k for k, v in ledger.items()
+                  if k != _norm(dst) and _norm(k).startswith(_audio_norm_prefix)
+                  and not SOURCE_DIRS.get(v.get("source", ""), (None, False))[1]
+                  and _name_key(Path(k).stem) in _nk]
+        for _ck in _cands:
+            _cp = to_path(ledger[_ck].get("path") or _ck)
+            _cd = ledger[_ck].get("duration_ms") or 0
+            _nd = facts.get("duration_ms") or dur_ms
+            if _cp.exists() and (not (_cd and _nd) or _dur_ok(_nd, _cd)) and _same_audio(src_path, _cp):
+                _dup_key = _ck
+                break
     if _dup_key and _dup_key != _norm(dst):
         _new_dur = facts.get("duration_ms") or dur_ms
         _ex_dur  = ledger.get(_dup_key, {}).get("duration_ms", 0)
@@ -2377,6 +2869,7 @@ if DOWNLOAD_EXTRA_PLAYLISTS and 'selected_playlists' in dir() and selected_playl
     PLAYLIST_DB  = NEW_ROOT / "db" / "playlist_stats.json"
     pl_stats     = json.load(open(PLAYLIST_DB)) if PLAYLIST_DB.exists() else {}
     print("\n── Generating playlists ──\n")
+    progress(97, "Writing playlists")
 
     # Build lookups
     ledger_by_spotid_m3u = {v["_spotify_id"]: v for v in ledger.values() if v.get("_spotify_id")}
@@ -2481,7 +2974,11 @@ if DOWNLOAD_EXTRA_PLAYLISTS and 'selected_playlists' in dir() and selected_playl
 # ══════════════════════════════════════════════════════════════════════════════
 #%% Cell 5: HALT — import to Rekordbox collection (skipped when RB disabled)
 # ══════════════════════════════════════════════════════════════════════════════
-if cfg.rekordbox.enabled:
+if _args.no_interactive:
+    # The app: its own "Import to Rekordbox" step follows Embed, no script names here
+    print(f"\n✓ Download complete. New tracks are in {to_win(NEW_AUDIO)}")
+    print("  Next: Embed & Register.")
+elif cfg.rekordbox.enabled:
     print("\n" + "=" * 60)
     print("HALT — ACTION REQUIRED")
     print("=" * 60)
@@ -2497,10 +2994,7 @@ Steps:
 
 Then continue with pipeline_01_embed.py
 """)
-    if not _args.no_interactive:
-        input("Rekordbox closed and ready? Press Enter to confirm: ")
-    else:
-        print("  [UI mode] Skipping Rekordbox confirmation — proceed manually then run pipeline_01.")
+    input("Rekordbox closed and ready? Press Enter to confirm: ")
     print("✓ Continue with pipeline_01_embed.py")
 else:
     print(f"\n✓ Download complete. New tracks in: {NEW_AUDIO}")

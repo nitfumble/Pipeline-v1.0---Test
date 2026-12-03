@@ -186,6 +186,117 @@ def test_yt_candidate_keeps_correct_picks():
         assert ok, f"{title!r} rejected {cand!r}: {why}"
 
 
+# ── 1 Dec 2026 log: Soulseek-folder files skipped as "already_have" ──────────────
+# (query artist, query title) as Cell 3.5 parses the file, (library artist, title)
+SKIP_WRONG = [
+    (("Gabriel Belabbas", "Rider On The Storm (Original Mix)"), ("Storm", "Storm")),
+    (("Moktar", "Bank Storm"), ("Storm", "Storm")),
+    (("Unknown", "02 - Like Thiz"), ("Funk Assault", "Soft Power - 02 Like Me, Watch Me")),
+    (("Unknown", "01 - Off the Chain"), ("Funk Assault", "Minimum One Post A Week - 01 Signing Your Own Post")),
+    (("Unknown", "16 - California Dreamin' (Demo)"), ("Unknown", "16 What The...")),
+    (("Jeff The Fool & Wilt", "Jericho"), ("Jeff The Fool, Contrecoeur", "Faubourg Saint-Denis")),
+    (("Unknown", "04 - Salsoul Nugget (If U Wanna) [M&S Klub]"), ("Funk Assault", "Soft Power - 04 Obedience Spa")),
+    (("Unknown", "07 - Alien Virus (West Indian Centre, Leeds)"),
+     ("Vladimir Dubyshkin", "Ivanovo Night Luxe - 07 Birthday Cake")),
+    (("Bad Boombox", "Hysteria (Original Mix)"), ("Da Bomb", "The Original - Da Bomb Strikes Back")),
+    (("Unknown", "08 - Lisa"), ("Vladimir Dubyshkin", "Ivanovo Night Luxe - 08 Nothingburger")),
+    (("Unknown", "02-crystal_distortion-house_2000"), ("Storm", "Storm")),
+    (("Various Artists", "-NTVA02- TRANSMISSION - 08 B4 RKM333 - GET WICKED"), ("Various Artists", "Schranzmission")),
+]
+SKIP_RIGHT = [
+    (("Osmosis Jones, Dubplate Pressure", "Watch Ya Bass Bins '24"), ("Osmosis Jones, Dubplate Pressure", "Watch Ya Bass Bins '24")),
+    (("SHOOTA", "Zero"), ("Zero", "SHOOTA")),
+    (("Put That Banger On Next", "Ahadadream, Capo Lee"), ("Ahadadream, Capo Lee", "Put That Banger On Next")),
+    (("Dj Babatr", "To-K"), ("Dj Babatr", "To-K")),
+    (("T.NO", "Yards EP - 02 Yards"), ("T.NO", "Yards")),
+    (("04 - MM", "Constricted"), ("MM", "Constricted")),
+    (("Unknown", "01-j.o.s.h.u.a-algorithm"), ("Unknown", "01-j.o.s.h.u.a-algorithm")),
+    (("Luke Alessi", "Guacamole Original Mix"), ("Luke Alessi", "Guacamole")),
+    (("Captain Nikouze", "Kitchen Plug (Original Mix) 131"), ("Kitchen Plug", "Captain Nikouze")),
+    (("Little Dragon [Ritual Union", "EP] 02 Ritual Union (Maya Jane Coles remix)"),
+     ("Little Dragon", "Ritual Union - Maya Jane Coles Remix")),
+    (("89 (feat. Dariam Coco)", "Asa Tate"), ("Asa Tate, Dariam Coco", "89")),
+    (("Warm Light", "Carré"), ("Carré", "Warm Light")),
+    (("The Egyptian Lover", "1985 - 01 - To 1985"), ("The Egyptian Lover", "To 1985")),
+    (("Unknown", "04. Poppin'"), ("Unknown", "04. Poppin'")),
+]
+
+
+def test_same_song_words_rejects_wrong_already_have():
+    from matching import same_song_words
+    for (qa, qt), (la, lt) in SKIP_WRONG:
+        assert not same_song_words(qa, qt, la, lt), f"{qa} - {qt}  ==  {la} - {lt}"
+
+
+def test_same_song_words_keeps_right_already_have():
+    from matching import same_song_words
+    for (qa, qt), (la, lt) in SKIP_RIGHT:
+        assert same_song_words(qa, qt, la, lt), f"{qa} - {qt}  !=  {la} - {lt}"
+
+
+def test_name_key_spellings():
+    from matching import name_key
+    same = [("raxon-flow motion", "Raxon - Flow Motion"),
+            ("neida-wetlands", "Neida - Wetlands"),
+            ("01-neida-wetlands", "Neida - Wetlands"),
+            ("04-bashkka--c-quence_of_calamities-79646b65", "Bashkka - C-Quence Of Calamities"),
+            ("Woody McBride - Dr J (Original Mix)", "Woody McBride - Dr J - Original Mix"),
+            ("Siu Mata & Amor Satyr - Jiggy Bow", "Siu Mata, Amor Satyr - Jiggy Bow"),
+            ("Marcel Dettmann x Norman Nodge - The Call", "Marcel Dettmann, Norman Nodge - The Call"),
+            ("Dennis Ferrer - Hey Hey (Radio Edit)", "Dennis Ferrer - Hey Hey - Radio Edit"),
+            ("Santé - Sunset Blvd [www.slider.kz]", "Sante - Sunset Blvd")]
+    for a, b in same:
+        assert name_key(a) == name_key(b), (a, b)
+    differ = [("Axwell, Max C - I Found U - Remode", "Axwell, Max C - I Found U - Vocal Remode"),
+              ("Raxon - Flow Motion", "Raxon - Basick Beat"),
+              ("Dennis Ferrer - Hey Hey", "Dennis Ferrer - Hey Hey - Radio Edit")]
+    for a, b in differ:
+        assert name_key(a) != name_key(b), (a, b)
+
+
+def test_guess_needs_the_title_words():
+    # 'Spiller, ..., William Kiss - Groovejet ...' was guessed as William Kiss 'Das Right'.
+    pool = [{"artist": "William Kiss", "title": "Das Right", "_spotify_id": "x"}]
+    stem = ("01 - Spiller, Sophie Ellis-Bextor, not without friends, Luke Alessi, Jordan Brando, "
+            "William Kiss - Groovejet (If This Ain't Love) - not without friend [6yb14tUTLWfBStXgcQJbPV]")
+    assert guess_sp_track(stem, pool)[0] is None
+
+
+def test_parse_stem():
+    from matching import parse_stem
+    assert parse_stem("02 - Like Thiz") == ("Unknown", "02 - Like Thiz")
+    assert parse_stem("03. Moktar - Bank Storm") == ("Moktar", "Bank Storm")
+    assert parse_stem("Gabriel Belabbas - Rider On The Storm (Original Mix)") == \
+        ("Gabriel Belabbas", "Rider On The Storm (Original Mix)")
+
+
+def test_guess_is_checked_both_ways():
+    # 1 Dec: 'Rider On The Storm' was guessed as Spotify 'Storm - Storm' and swapped in.
+    pool = [{"artist": "Storm", "title": "Storm", "_spotify_id": "5jh"}]
+    assert guess_sp_track("Gabriel Belabbas - Rider On The Storm (Original Mix)", pool)[0] is None
+    assert guess_sp_track("03. Moktar - Bank Storm", pool)[0] is None
+    assert guess_sp_track("09 - Storm - Storm", pool)[0] is not None
+
+
+def test_names_differ_only_for_other_songs():
+    # same audio found under two names: warn only when they are different songs
+    from matching import title_in_name
+    same = [("Hitty - House FM", "Hitty", "House FM - Extended Mix"),
+            ("230 - De Indische Waterlelies _Afrikaan Beat_", "Efteling", "De Indische Waterlelies"),
+            ("1 - Ping Pong Peggy", "Vladimir Cosma", "Ping Pong Peggy (Nico's Theme from Eigin Huis & Tuin)"),
+            ("24. Chris Cuevas - Hip Hop (Masters At)", "Chris Cuevas, Kenny Dope, Louie Vega",
+             "Hip Hop (Masters at Work Dub)"),
+            ("52_dan_madams_and_gav_adam_-_move_your_body_(extended_mix)", "Dan Madams, Gav Adam",
+             "Move Your Body - Mix Cut")]
+    for stem, la, lt in same:
+        assert title_in_name(lt, stem), stem
+    differ = [("1498618_Sandstorm_(Extended)", "Storm", "Storm"),
+              ("CucaRafa - Reservado", "Carlita, Andre Zimmer", "Raf"),
+              ("Sidney Charles - No Way Out (Extended Mix) (Clean) 8A 132", "Viikatory, manao", "ID")]
+    for stem, la, lt in differ:
+        assert not title_in_name(lt, stem), stem
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
